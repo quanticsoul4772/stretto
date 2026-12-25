@@ -35,11 +35,13 @@ v=$(apt-cache depends linux-image-generic |
 k=$(mktemp -d)
 (cd "$k" && apt-get download -qq "linux-image-$v" "linux-modules-$v" \
     "linux-modules-extra-$v")
-for d in "$k"/*.deb; do dpkg -x "$d" "$k"; done
+for d in "$k"/*.deb; do sudo dpkg -x "$d" "$k"; done
 sudo cp -r "$k/lib/modules/$v" /usr/lib/modules/
 sudo depmod "$v"
-chmod u+r "$k/boot/vmlinuz-$v"
+# In /boot, or virtme-ng does not find the modules that belong to it.
+sudo install -m 644 "$k/boot/vmlinuz-$v" /boot/
+sudo rm -rf "$k"
 sudo chmod a+rw /dev/kvm
 echo "=== live smoke test under Linux $v ==="
-timeout -k 10 540 vng --run "$k/boot/vmlinuz-$v" --rw --user root \
+timeout -k 10 540 vng --run "/boot/vmlinuz-$v" --rw --user root \
     --cpus "$(nproc)" --memory 4G -- bash tests/smoke_in_vm.sh inside < /dev/null
