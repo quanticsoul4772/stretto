@@ -5,8 +5,8 @@
 # kernel has it. virtme-ng boots that kernel on the machine's own files,
 # so the synth, PulseAudio and Python in there are the installed ones.
 #
-# Needs /dev/kvm, sudo, and apt with an up-to-date package list. Changes
-# the machine (packages, /boot, /lib/modules): not for your own computer.
+# Needs /dev/kvm, sudo, and apt with an up-to-date package list. It
+# installs packages and kernel modules, so it only runs where CI=true.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,19 +21,25 @@ if [ "${1:-}" = inside ]; then              # in the machine, as root
     exit
 fi
 
+if [ "${CI:-}" != true ]; then
+    echo "FAIL: this changes the machine and is for CI; use 'make test-smoke'"
+    exit 1
+fi
+
 sudo NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends virtme-ng qemu-system-x86 \
     pulseaudio pulseaudio-utils python3-numpy > /dev/null
 v=$(apt-cache depends linux-image-generic |
     sed -n 's/.*Depends: linux-image-\([0-9].*\)/\1/p')
-debs=$(mktemp -d)
-(cd "$debs" && apt-get download -qq "linux-image-$v" "linux-modules-$v" \
+# Not installed, which would also set it up for booting, and not unpacked
+# into /, which would replace the link /lib by a directory.
+k=$(mktemp -d)
+(cd "$k" && apt-get download -qq "linux-image-$v" "linux-modules-$v" \
     "linux-modules-extra-$v")
-# Unpacked, not installed: installing would also set it up for booting.
-for d in "$debs"/*.deb; do sudo dpkg -x "$d" /; done
-rm -rf "$debs"
+for d in "$k"/*.deb; do dpkg -x "$d" "$k"; done
+sudo cp -r "$k/lib/modules/$v" /usr/lib/modules/
 sudo depmod "$v"
-sudo chmod a+r "/boot/vmlinuz-$v"
+chmod u+r "$k/boot/vmlinuz-$v"
 sudo chmod a+rw /dev/kvm
 echo "=== live smoke test under Linux $v ==="
-timeout -k 10 540 vng --run "/boot/vmlinuz-$v" --rw --user root \
+timeout -k 10 540 vng --run "$k/boot/vmlinuz-$v" --rw --user root \
     --cpus "$(nproc)" --memory 4G -- bash tests/smoke_in_vm.sh inside < /dev/null
