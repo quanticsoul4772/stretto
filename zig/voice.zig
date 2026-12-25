@@ -634,6 +634,17 @@ export fn voice_pool_init() void {
     while (i < 17) : (i += 1) midi_bend[i] = 0;
 }
 
+/// Order of the last trigger of each slot, for stealing the oldest:
+/// env_time cannot tell, it starts again in every envelope phase.
+/// Outside Voice so that struct and the arena stay as they are.
+var trigger_stamp = [_]u32{0} ** N_VOICES;
+var trigger_count: u32 = 0;
+
+fn stampTrigger(slot: usize) void {
+    trigger_count +%= 1;
+    trigger_stamp[slot] = trigger_count;
+}
+
 /// Drum slots are dedicated per type, so kick/snare/hihat never steal
 /// from each other.
 const role_slot_start = [4]u8{ 0, 2, 5, 8 };
@@ -659,6 +670,7 @@ fn pickSlotRange(lo: u8, hi: u8) usize {
 export fn voice_pool_trigger_role(note: u8, vtype: u8, role: u8) void {
     const slot = pickSlotRange(role_slot_start[role], role_slot_end[role]);
     voice_trigger(&pool.?[slot], note, vtype, role);
+    stampTrigger(slot);
 
     // Place the voice on the stage: slot base pan plus jitter within
     // the role's range. PRNG advances here, so determinism holds.
@@ -682,6 +694,7 @@ export fn voice_pool_trigger_drum(drum_type: u8) void {
     if (drum_type > DRUM_HIHAT) return;
     const slot: usize = 8 + @as(usize, drum_type);
     const v = &pool.?[slot];
+    stampTrigger(slot);
 
     v.type = VOICE_DRUM;
     v.note = drum_type;
@@ -848,21 +861,18 @@ export fn voice_pool_trigger_midi(note: u8, velocity: u8, channel: u8) void {
             }
         }
     }
-    // Fallback: oldest voice regardless of state.
+    // Fallback: the voice triggered longest ago, whoever triggered it.
     if (chosen == -1) {
-        var min_time: u16 = 0xFFFF;
-        i = 0;
+        chosen = 0;
+        i = 1;
         while (i < N_VOICES) : (i += 1) {
-            if (pool.?[i].env_time < min_time) {
-                min_time = pool.?[i].env_time;
-                chosen = @intCast(i);
-            }
+            if (trigger_stamp[i] < trigger_stamp[@intCast(chosen)]) chosen = @intCast(i);
         }
-        if (chosen == -1) chosen = 0;
     }
 
     const slot: usize = @intCast(chosen);
     voice_trigger(&pool.?[slot], note, VOICE_FM, ROLE_MELODY);
+    stampTrigger(slot);
 
     pool.?[slot].peak_window = 0;
     if (velocity == 0) {

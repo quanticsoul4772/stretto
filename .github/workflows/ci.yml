@@ -180,14 +180,25 @@ jobs:
         # same pattern as the two spec-budget suites above.
         run: bash tests/test_size_budget_gate.sh
 
+      - name: No unfinished-work markers
+        # specs/001 T065. Part of `make test` too; a step of its own
+        # for clear attribution, like the suites above.
+        run: bash tests/test_no_todo.sh
+
       - name: Unit tests
         run: make test-unit
 
       - name: Multi-seed integration test
         run: make test-multiseed
 
-      - name: Live-mode smoke test (skips if no PA)
-        run: make test-smoke
+      - name: Live-mode smoke test (in a virtual machine)
+        # The runner's kernel is built without sound, so it has no ALSA
+        # sequencer for the MIDI checks. The script boots Ubuntu's
+        # generic kernel on this machine's files, with a PulseAudio that
+        # has no sound card, and runs `make test-smoke`'s script there.
+        # Nothing may be skipped: a skip fails the step.
+        timeout-minutes: 15
+        run: bash tests/smoke_in_vm.sh
 
       - name: Cross-compile Windows .exe
         run: make win

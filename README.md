@@ -181,7 +181,7 @@ Live MIDI keyboard input — plug a controller in, the synth plays your notes mi
 | `--midi-list-devices` | Print `<index> <name>` per input device (capped at 32) and exit. |
 | `--midi-channel <1..16>` | Accept only this channel. Requires `--midi` or `--midi-default`. |
 
-Startup failure is loud: if a requested device can't be opened, the synth prints `MIDI: ... unavailable (see --midi-list-devices)` and exits 1. In `--render` mode MIDI is never opened, regardless of flags — an open device could inject notes into a seeded render — so a stderr notice is printed and the render stays byte-identical to a no-MIDI run.
+Startup failure is loud: if a requested device can't be opened, or `--midi` finds none it can open, the synth says so and exits 1. In `--render` mode MIDI is never opened, regardless of flags — an open device could inject notes into a seeded render — so a stderr notice is printed and the render stays byte-identical to a no-MIDI run.
 
 ### Finding your device
 
@@ -199,7 +199,7 @@ The first column is the `<index>` you pass to `--midi <N>`. On Linux it encodes 
 - A held key rings at its sustain level until you release it (gate semantics); the generative voices keep their own fire-and-forget envelopes.
 - Pitch bend works: ±2 semitones, per channel, applied to sounding notes (pedal-held ones included) and to notes you play while bent. Wheel position is transient performance state — it isn't captured in the resume line.
 - Octave offset clamps to [-2, +4] so a MIDI note never strays out of the synth's audible range.
-- 11-voice pool with voice-stealing: idle first, in-release second, oldest third.
+- 11-voice pool with voice-stealing: idle first, longest in release second, longest since its Note On third.
 
 ### CC mapping
 
@@ -214,11 +214,11 @@ The first column is the `<index>` you pass to `--midi <N>`. On Linux it encodes 
 | 93 | Chorus / Delay | Delay wet | +1 |
 | 123 | All Notes Off | Releases the channel's notes (pedal-held survive until pedal-up) | value-independent |
 
-Delta = `(V - 64) * scale`, summing additively across multiple CCs targeting the same parameter. Two exceptions use the raw value and move no parameters: CC#64 (pedal down/up — holds notes past their Note Off piano-style, all released together on pedal-up) and CC#123 (All Notes Off — a Note Off for every sounding note on the channel; with the pedal down they convert to held, per MIDI 1.0, so a full panic is pedal-up then CC#123). All other CCs (the General Purpose slots) are silently ignored.
+A knob adds `(V - 64) * scale` to its target: the middle changes nothing, repeating a value changes nothing, and turning back takes the change back. Several CCs on one target add up. Two exceptions use the raw value and move no parameters: CC#64 (pedal down/up — holds notes past their Note Off piano-style, all released together on pedal-up) and CC#123 (All Notes Off — a Note Off for every sounding note on the channel; with the pedal down they convert to held, per MIDI 1.0, so a full panic is pedal-up then CC#123). All other CCs (the General Purpose slots) are silently ignored.
 
 ### Disconnect
 
-When the OS disconnects the MIDI source mid-session, the synth does **not** auto-reconnect. It continues from internal generative state and CC-modulated parameters retain their last value. The audio path is unaffected.
+When a keyboard is unplugged mid-session, any others keep playing (Linux). The synth does **not** auto-reconnect. It continues from internal generative state and CC-modulated parameters retain their last value. The audio path is unaffected.
 
 ## Keyboard controls (live mode)
 
@@ -342,7 +342,7 @@ make golden            # regenerate the 16 s seed-0 reference hash
 make golden-multiseed  # regenerate the four multi-seed reference hashes
 ```
 
-CI (`.github/workflows/ci.yml`) runs all of the above on every push and PR, cross-compiles the Windows binary, enforces per-file coverage gates (90–100% on the fifteen measured modules; `audio_pulse.c` and `audio_midi_linux.c` are excluded — they need an audio server / ALSA sequencer CI doesn't have), and gates all three binary size budgets. The runner image is pinned (`ubuntu-24.04`): build-time table generation uses host libm, so a glibc bump could shift a table entry and change every render hash. Releases (`.github/workflows/release.yml`, on `v*` tags) rerun the full gates, verify `install.sh` against the assembled assets, and publish checksummed binaries; `workflow_dispatch` rehearses the pipeline without publishing.
+CI (`.github/workflows/ci.yml`) runs all of the above on every push and PR, cross-compiles the Windows binary, enforces per-file coverage gates (90–100% on the fifteen measured modules; `audio_pulse.c` and `audio_midi_linux.c` are excluded — they need an audio server / ALSA sequencer; the live smoke test runs them), and gates all three binary size budgets. The runner image is pinned (`ubuntu-24.04`): build-time table generation uses host libm, so a glibc bump could shift a table entry and change every render hash. Releases (`.github/workflows/release.yml`, on `v*` tags) rerun the full gates, verify `install.sh` against the assembled assets, and publish checksummed binaries; `workflow_dispatch` rehearses the pipeline without publishing.
 
 The three size budgets live in `.specify/memory/constitution.md` Principle I and the `Makefile`, kept in lockstep by `tools/spec-budget-check.sh`; budget amendments go through `tools/spec-budget-amend.sh`. See `ARCHITECTURE.md` for the full bridge documentation.
 
@@ -382,7 +382,9 @@ The spec-kit artifacts (spec, plan, research, tasks, quickstart) live under `spe
 | `completions/` | Hand-written bash (`stretto.bash`) + zsh (`_stretto`) completions; drift-gated bidirectionally against `--help`; installed by `make install` and `install.sh`, shipped as release assets |
 | `tests/test_bitexact.sh` | Renders twice with `--seed 0`, sha256-compares, validates against golden |
 | `tests/test_multi_seed.sh` | Renders 4 seeds; determinism + audio bounds + golden hashes |
-| `tests/test_smoke_live.sh` | Live-mode smoke + PTY terminal-restore checks + MIDI wildcard smoke |
+| `tests/test_smoke_live.sh` | Live mode into a silent sink: runs, resume line on SIGTERM, PTY terminal-restore checks, MIDI (`tests/midi_live.py`) |
+| `tests/midi_live.py` | Note On through the ALSA sequencer, found in the recorded sound; unplugging virtual keyboards |
+| `tests/test_no_todo.sh` | No unfinished-work markers in the code |
 | `tests/unit/test_*.c` | 265 unit tests across arena, effects, voice, gen, lsystem, chord_progression, section, density, motif, mixer, wav, keys, midi, resume, main, ui |
 | `golden/` | Reference hashes for the bit-exact regressions |
 | `.github/workflows/ci.yml` | CI: build, all tests, Windows cross-compile, coverage gates, size gate |

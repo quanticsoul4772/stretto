@@ -4,9 +4,9 @@
 
 **Created**: 2026-07-06
 
-**Last Updated**: 2026-07-06
+**Last Updated**: 2026-12-25
 
-**Status**: Draft
+**Status**: Implemented (amended 2026-12-25)
 
 **Input**: User description: "(empty — see Assumptions for the informed guess)"
 
@@ -21,7 +21,7 @@ The proposal is the first natural extension of the live-mode input surface. It w
 ### Session 2026-07-06
 
 - Q1: How should MIDI keyboard input behave when multiple keys are held at the same time? → A: **Polyphonic, 11 voices with voice stealing**. Each Note On allocates a free voice from the existing 11-voice pool (`N_VOICES` in `voice.h:8`); when all 11 voices are busy, the **oldest voice currently in release (idle)** is stolen for the new note via the existing `voice_pool_trigger_role` slot-selection logic. If no voice is in release, the oldest voice (regardless of state) is stolen. The pool is treated as a single non-role-scoped pool for MIDI input (the role-scoping used by the generative engine is bypassed).
-- Q2: Which threading model should the MIDI handler use? → A: **Callback-style dispatch — audio thread is the only consumer; platform-specific worker threads are the only producers.** Linux uses `pthread_create()` + a worker thread that loops on blocking `snd_seq_event_input()` and parses each event into a `midi_event_t` for the shared ring buffer (preflight correction 2026-07-06: replaced the earlier `snd_seq_create_thread()` reference, which is NOT a stock libasound API; `snd_seq_dispatch_set_callback` exists but requires a poll loop on the audio thread which would violate FR-033, so the standard pthread + blocking-input pattern is used instead). Windows uses `midiInProc` (a Win32 system-managed thread is created by `midiInStart()` automatically — no extra pthread). Both producers enqueue to the **same shared ring buffer**; the audio thread (existing in `render_chunk`) is the **only consumer** and reads the buffer once per `~21 ms` chunk via an atomic acquire-load. This keeps the producer/consumer pattern semantically identical across platforms (one producer, one consumer, SPSC inside the audio thread), and means the audio thread never blocks on platform-specific I/O. The added pthread on Linux adds a few hundred bytes to BSS (the pthread struct), well within the 24 KB Linux budget.
+- Q2: Which threading model should the MIDI handler use? → A: **Callback-style dispatch — audio thread is the only consumer; platform-specific worker threads are the only producers.** Linux uses `pthread_create()` + a worker thread that loops on blocking `snd_seq_event_input()` and parses each event into a `midi_event_t` for the shared ring buffer (preflight correction 2026-07-06: replaced the earlier `snd_seq_create_thread()` reference, which is NOT a stock libasound API; `snd_seq_dispatch_set_callback` exists but requires a poll loop on the audio thread which would violate FR-033, so the standard pthread + blocking-input pattern is used instead). Windows uses `midiInProc` (a Win32 system-managed thread is created by `midiInStart()` automatically — no extra pthread). Both producers enqueue to the **same shared ring buffer**; the audio thread (existing in `render_chunk`) is the **only consumer** and reads the buffer once per `~21 ms` chunk via an atomic acquire-load. This keeps the producer/consumer pattern semantically identical across platforms (one producer, one consumer, SPSC inside the audio thread), and means the audio thread never blocks on platform-specific I/O. The added pthread on Linux adds a few hundred bytes to BSS (the pthread struct), well within the Linux budget.
 - Q3: What should happen when a MIDI device is unplugged mid-session and replugged? → A: **No auto-reconnect (matches the spec's existing edge case)**. On disconnect: the MIDI thread exits cleanly; the synth continues playing from internal generative state (existing voices finish their envelopes); CC-modulated parameters retain their last value. To use MIDI again, the user must restart the synth with `--midi`. If a *different* device appears at the same index, it is NOT auto-detected — restart required. Keeps v1 small per Constitution Principle VII.
 - Q4: How should the synth initialize MIDI CC values at startup? → A: **Assume CC=0 until first message**. All CCs start at 0 at synth launch. The first CC message from the controller sets the actual value. A knob moved on the controller BEFORE launch is NOT reflected until the user wiggles it (the next CC message updates the synth). This is standard behavior for most software synths and avoids a controller-inquiry round-trip (which not all controllers support).
 
@@ -29,7 +29,7 @@ The proposal is the first natural extension of the live-mode input surface. It w
 
 ### User Story 1 - Trigger notes from a USB MIDI keyboard (Priority: P1)
 
-Listener launches `synth --midi`, presses a key on a connected USB MIDI controller, and hears the synth play a note that respects the active scale + chord. The note is voiced using the active section's selected chord voice type (wavetable in INTRO/RESOLVE, additive in BODY, FM in TENSION).
+Listener launches `synth --midi`, presses a key on a connected USB MIDI controller, and hears the synth play a note that respects the active scale + chord. The note is an FM voice in every section (FR-010).
 
 **Why this priority**: Most natural "external control" extension. The live keystroke handler already proves the routing; MIDI is the next input device.
 
@@ -37,14 +37,14 @@ Listener launches `synth --midi`, presses a key on a connected USB MIDI controll
 
 **Acceptance Scenarios**:
 
-1. **Given** the synth running with `--midi` and a USB MIDI controller connected, **When** the listener presses a single key, **Then** the synth triggers a note within one audio buffer (~21 ms) voiced in the active section's synthesis type.
+1. **Given** the synth running with `--midi` and a USB MIDI controller connected, **When** the listener presses a single key, **Then** the synth triggers an FM note within one audio buffer (~21 ms).
 2. **Given** the active scale is D Dorian and a key press arrives, **When** the synth computes the note, **Then** the resulting MIDI pitch is in D Dorian (the active scale, not raw MIDI semitones).
 3. **Given** the listener releases the key, **When** the synth processes the Note Off, **Then** the corresponding voice's envelope enters release (no abrupt silence mid-sustain).
 4. **Given** the synth running without `--midi`, **When** the listener connects a MIDI device, **Then** the synth runs unchanged (no MIDI thread, no polling overhead, no CPU cost).
 
 ### User Story 2 - Modulate live parameters via MIDI CC (Priority: P2)
 
-Listener routes their MIDI controller's knobs/faders to the synth's existing live parameters (cutoff, resonance, reverb wet, delay wet, delay feedback, mutation rate, filter LFO depth) via standard CC numbers. The mapping is a small static table that ships in v1.
+Listener routes their MIDI controller's knobs/faders to the synth's existing live parameters (cutoff, resonance, reverb wet, delay wet, compressor threshold) via standard CC numbers (FR-020). The mapping is a small static table that ships in v1.
 
 **Why this priority**: Common workflow for live performance with hardware controllers. Builds on US1's MIDI plumbing.
 
@@ -53,7 +53,7 @@ Listener routes their MIDI controller's knobs/faders to the synth's existing liv
 **Acceptance Scenarios**:
 
 1. **Given** the synth running with `--midi` and a controller connected, **When** the listener sends CC#1, **Then** the per-voice filter cutoff updates by an amount proportional to the CC value (0..127), clamped to the user-tunable range.
-2. **Given** the listener is modulating cutoff via CC#1, **When** the synth receives CC#74, **Then** the cutoff is also modulated additively. Multiple CCs that target the same parameter sum (with each CC's contribution scaled by its source channel attenuation).
+2. **Given** the listener is modulating cutoff via CC#1, **When** the synth receives CC#74, **Then** the cutoff is also modulated additively. Multiple CCs that target the same parameter sum. Sending a value again changes nothing, and turning a knob back takes its change back (FR-020).
 
 ### User Story 3 - List and select MIDI input devices (Priority: P3)
 
@@ -71,7 +71,7 @@ Listener runs `synth --midi-list-devices` to see a numbered list of available MI
 ### Edge Cases
 
 - **MIDI device disconnects mid-session (per Clarifications 2026-07-06 Q3)**: the MIDI thread exits cleanly; the synth continues playing from internal state; CC-modulated parameters retain their last value. To use MIDI again, restart the synth with `--midi`. A different device at the same index is NOT auto-detected.
-- **Rapid key mashing (>10 notes/sec)**: each Note On enqueues; voice pool steals oldest idle voice via the existing role-scoped slot selection in `voice_pool_trigger_role`.
+- **Rapid key mashing (>10 notes/sec)**: each Note On enqueues; with all 11 voices busy, the pool steals as described in FR-010.
 - **MIDI clock overflow / jitter**: events are queued; consumer reads them in `render_chunk`; no audio glitch because the audio thread is never blocked on MIDI I/O.
 - **Note On with velocity 0**: interpreted as Note Off per the MIDI 1.0 spec.
 - **Note Off for an unmatched key**: no-op (no orphan release).
@@ -94,6 +94,7 @@ Listener runs `synth --midi-list-devices` to see a numbered list of available MI
   - **Polyphony model (per Clarifications 2026-07-06 Q1)**: the MIDI handler is **polyphonic with up to 11 voices and voice stealing** — each Note On allocates a free voice from the existing 11-voice pool (`N_VOICES` in `voice.h:8`); when all 11 voices are busy, the **oldest voice currently in release (idle)** is stolen for the new note via the existing `voice_pool_trigger_role` slot-selection logic. If no voice is in release, the oldest voice (regardless of state) is stolen. The pool is treated as a single non-role-scoped pool for MIDI input (the role-scoping used by the generative engine is bypassed).
   - MIDI pitch class K % 7 maps to a scale degree in the active scale (`SCALES[cur_scale][K % 7]`).
   - **Octave offset = `K / 7 - 5`, clamped to `[-2, +4]` octaves** (i.e., `[-24, +48]` semitones) — clamp keeps playable range within the existing voice pool's comfortable envelope (engine's `note_table.h` covers ~MIDI 24..108 semitones). Clamp range matches `data-model.md` Entity 5 step 4 (H2 fix).
+  - As built, note = `SCALES[cur_scale][K % 7] + 12 * octave offset`, limited to 0..127, with integer division in `K / 7`. Seven neighbouring keys therefore play the seven degrees of the scale, and seven keys further is an octave higher. The scales start at MIDI note 62, so middle C (K = 60) is degree 4 three octaves up: 69 + 36 = 105 (A7, 3520 Hz), or 104 in Locrian. Whether that is the range meant above ("~MIDI 24..108", reached notes 38..121) is undecided; the formula is what ships.
   - Synth voice type = `VOICE_FM` (mirroring the live-mode melody handler's per-step FM/KS alternation; fixed at FM for MIDI since external triggers are not on the 16-step Euclidean grid).
   - Velocity V scales the synth voice's peak amplitude by `V / 127` (clamped to `[64, 32767]` to keep dynamics musical).
 - **FR-011**: A Note On with velocity 0 MUST be interpreted as Note Off (per the MIDI spec) and trigger envelope release.
@@ -105,7 +106,7 @@ Listener runs `synth --midi-list-devices` to see a numbered list of available MI
 #### MIDI → synth routing (CC → live parameter)
 - **FR-020**: A CC message on the active channel with controller C (0..127) and value V (0..127) MUST modulate a live parameter via a static mapping table:
   - **CC initial state (per Clarifications 2026-07-06 Q4)**: all CC values start at 0 at synth launch. The first CC message from the controller sets the actual value. A knob moved on the controller BEFORE launch is NOT reflected until the user wiggles it (the next CC message updates the synth).
-  - **CC dispatch formula** (per `data-model.md` Entity 4, authoritative for exact magnitudes — H1 fix): for each CC message, the dispatch routine reads `CC_MAP[C]` from the static 128-entry table, computes `delta = (V - 64) * scale`, and applies the delta to the target via the existing `adjust_*` API (e.g., `voice_adjust_cutoff(delta)`, `voice_adjust_resonance(delta)`). `CC_TARGET_NONE` entries are silently dropped. Multiple CCs targeting the same parameter sum additively per FR-022 because each `adjust_*` call composes additively over the precedential call.
+  - **CC dispatch formula** (per `data-model.md` Entity 4, authoritative for exact magnitudes — H1 fix): for each CC message, the dispatch routine reads `CC_MAP[C]` from the static 128-entry table, takes `(V - 64) * scale` as what this controller contributes to its target, and applies the difference to what it contributed before (amended 2026-12-25; until then every message added its full delta again) via the existing `adjust_*` API (e.g., `voice_adjust_cutoff(delta)`, `voice_adjust_resonance(delta)`). `CC_TARGET_NONE` entries are silently dropped. Multiple CCs targeting the same parameter sum additively per FR-022 because each remembers its own contribution. What counts is what really changed: at the end of a range less than was asked for. After a disconnect the value stays; a new session starts from it with all contributions at 0.
   - **Controller → target + scale bindings** (full table lives in `data-model.md` Entity 4; the additive swing per CC is bounded by `|63 * scale|` since `V ∈ [0, 127]` and the formula is centered on `64`):
     - CC#1 (mod wheel) → per-voice filter cutoff; `scale = +1`; max swing ±63 against the user-tunable base `[30, 180]`.
     - CC#7 (channel volume) → master bus compressor threshold; `scale = +60`; max swing ≈ ±3780 against the default threshold (effects.c composer state).
@@ -127,11 +128,11 @@ Listener runs `synth --midi-list-devices` to see a numbered list of available MI
 - **FR-031**: Windows implementation MUST use the Win32 MIDI API (`midiInOpen` / `midiInStart` / `midiInProc` callback). The `midiInProc` callback enqueues events to the same shared ring buffer used on Linux.
 - **FR-032**: Both platforms MUST use the same internal `midi_event_t` representation (channel, type, key, value) AND the same producer-side enqueue pattern (platform callback → ring buffer), so the synth-side consumer (audio thread in `render_chunk`) is platform-independent.
 - **FR-033**: The audio thread MUST drain the ring buffer at the start of each `render_chunk` call via an atomic-claim of the head pointer (single-consumer). The audio thread MUST NOT call ALSA APIs (Linux) or winmm APIs (Windows) directly; the audio thread is never blocked on platform-specific I/O.
-- **FR-034**: When the MIDI device disconnects mid-session (per Clarifications 2026-07-06 Q3), the MIDI thread MUST exit cleanly; the synth MUST continue playing from internal generative state; CC-modulated parameters MUST retain their last value; the synth MUST NOT attempt to re-open the device automatically. To use MIDI again, the user MUST restart the synth with `--midi`. A different device that appears at the same index is NOT auto-detected.
+- **FR-034**: When the MIDI device disconnects mid-session (per Clarifications 2026-07-06 Q3), the MIDI thread MUST exit cleanly; with several devices connected (Linux `--midi`) the others MUST keep working, and the thread exits with the last one (amended 2026-12-25); the synth MUST continue playing from internal generative state; CC-modulated parameters MUST retain their last value; the synth MUST NOT attempt to re-open the device automatically. To use MIDI again, the user MUST restart the synth with `--midi`. A different device that appears at the same index is NOT auto-detected.
 
 #### Memory + budget
-- **FR-040**: MIDI event queue MUST be a fixed-size ring buffer (256 events), allocated from the 128 KB static arena. No `malloc`.
-- **FR-041**: Linux binary stays within the existing 24 KB stripped soft target (Makefile `size` warns past it). Windows packed binary stays within the existing 48 KB hard budget (Constitution Principle I).
+- **FR-040**: MIDI event queue MUST be a fixed-size ring buffer (256 events), allocated statically (as built: BSS, not the arena). No `malloc`.
+- **FR-041**: Linux binary stays within the stripped cap of Constitution Principle I (24 KB when written, 56 KB now; CI enforces it). Windows packed binary stays within the existing 48 KB hard budget.
 - **FR-042**: MIDI thread / callback MUST NOT read `time()` (Constitution Principle III).
 
 #### Determinism + tests
@@ -153,12 +154,12 @@ Listener runs `synth --midi-list-devices` to see a numbered list of available MI
 
 ### Measurable Outcomes
 
-- **SC-001**: Pressing a single key on a connected USB MIDI controller while the synth runs with `--midi` produces an audible note within one audio buffer (~21 ms). **VALIDATED** by listening.
+- **SC-001**: Pressing a single key on a connected USB MIDI controller while the synth runs with `--midi` produces an audible note within one audio buffer (~21 ms). **NOT MET on Linux as worded**: the note is in the next buffer rendered (~21 ms), but it is heard about 0.3 s after the key (measured 2026-12-25: 301-320 ms), because PulseAudio is asked for a 300 ms queue. Not measured on Windows, where about 85 ms are queued.
 - **SC-002**: 4-seed 16-second renders with `--no-midi` produce byte-identical sha256 hashes to the current golden (i.e., the baseline regression still passes). **VALIDATED** by `make test`.
 - **SC-003**: Windows packed binary stays ≤48 KB on every PR. **VALIDATED** by `make win && make winpack`.
 - **SC-004**: ≥90% line coverage on any new module under `tests/unit/`. **VALIDATED** by `make coverage`.
 - **SC-005**: ≥4 new tests in `tests/unit/test_midi.c` covering scale-degree mapping, velocity scaling, CC mapping, ring buffer enqueue/dequeue, channel filtering. **VALIDATED** by `make test-unit`.
-- **SC-006**: Smoke test that opens a virtual MIDI loopback device and verifies a Note On produces non-zero audio in ≤1 second. **VALIDATED** by `make test-smoke` (with a new loopback setup step on Linux only).
+- **SC-006**: Smoke test that opens a virtual MIDI loopback device and verifies a Note On produces non-zero audio in ≤1 second. **VALIDATED** by `tests/midi_live.py`, in CI on every PR (Linux only).
 - **SC-007**: Live keystroke handling continues to work when `--midi` is set (both code paths share `keys_dispatch`-style state updates). **VALIDATED** by `tests/unit/test_keys.c` continuing to pass.
 
 ## Assumptions
@@ -224,3 +225,10 @@ Listener runs `synth --midi-list-devices` to see a numbered list of available MI
   This `spec.md` carries its own Constitution Check table and was
   missed because that sweep enumerated `plan.md` files rather than
   files containing a Principle II row.)
+
+- **2026-12-25** - Brought in line with what ships, and the faults fixed:
+  controllers no longer add up (FR-020), stealing takes the oldest note
+  (FR-010), unplugging one keyboard keeps the others (FR-034), `--midi`
+  fails when nothing could be connected (FR-002), the Windows device list
+  works (FR-003), and FR-052 is a real test. US1 and US2 named voice types
+  and parameters that FR-010 and FR-020 do not have.

@@ -15,10 +15,8 @@
  *     since audio_midi_drain early-returns on (g_enabled == 0).
  *     (Updated 2026-07-06: previously documented as arena-allocated
  *     but the arena mirror call was dropped by code-review Q1.)
- *   - Single producer: platform-specific worker thread (Linux:
- *     pthread_create + blocking snd_seq_event_input, real impl in
- *     audio_midi_linux.c; Windows: midiInProc via winmm, real impl
- *     in audio_midi_winmm.c). Phase 1+2 backend is a no-op stub.
+ *   - Single producer: a pthread in audio_midi_linux.c, or the
+ *     midiInProc callback in audio_midi_winmm.c.
  *   - Single consumer: audio thread, called from render_chunk via
  *     mixer.c. Reads head once per ~21 ms via __atomic_load_n.
  *   - Channel filter (per FR-004 + M1 fix) applied inside drain,
@@ -35,17 +33,8 @@
 #define MIDI_QUEUE_CAPACITY      256   /* power-of-two for & MASK */
 #define MIDI_QUEUE_MASK          (MIDI_QUEUE_CAPACITY - 1)
 
-/* --- Enumerate-list cap (PR #108 / T034 + T035 contract) ---
- * Both audio_midi_linux_list_devices (snd_seq_query_next_port walk)
- * and the T035 winmm enumerator (midiInGetNumDevs + midiInGetDevCaps
- * walk) cap subscription-count at this constant so a studio rig with
- * >32 controllers can't run away. 32 matches the documented
- * `--midi-list-devices` printf width + the typ. USB-MIDI class-count
- * ceiling on Linux (USB subsystem limit) + midiInputPortCount on
- * Windows. The constant was not present in the merged source
- * despite the spec + PR #108's PR description referencing it; this
- * file restores it so the backends compile cleanly under
- * `make` + `make coverage`. */
+/* Most devices --midi-list-devices prints and wildcard --midi opens.
+ * Callers of audio_midi_list_devices pass an array of this size. */
 #define MIDI_LIST_DEVICES_CAP    32
 
 /* --- Event type discriminator (data-model.md Entity 1) --- */
@@ -78,22 +67,16 @@ typedef struct {
  *
  * cc_target_t enumerates the synth parameters a CC can modulate.
  * The static CC_MAP[128] in audio_midi.c maps each CC number to a
- * target + scale; the dispatch switch in audio_midi_drain() calls
- * the matching voice_* / reverb_* / delay_* / compressor_* adjust
- * entry point with `delta = (V - 64) * scale` (H1 fix). CC_TARGET_NONE
- * entries are silently dropped per Principle VII.
- *
- * Ordering matches data-model.md Entity 4 verbatim so future spec
- * updates slot in at the end without renumbering. */
+ * target + scale. A knob at value V contributes (V - 64) * scale to
+ * its parameter. CC_TARGET_NONE entries are silently dropped. The
+ * parameters come first: audio_midi.c's CC_PARAMS is indexed by them.
+ * Order as in data-model.md Entity 4. */
 typedef enum {
     CC_TARGET_NONE = 0,                /* unassigned; CC is ignored */
     CC_TARGET_CUTOFF,                   /* voice_adjust_cutoff(delta) */
     CC_TARGET_RESONANCE,                /* voice_adjust_resonance(delta) */
     CC_TARGET_REVERB_WET,               /* reverb_adjust_wet(delta) */
     CC_TARGET_DELAY_WET,                /* delay_adjust_wet(delta) */
-    CC_TARGET_DELAY_FEEDBACK,           /* delay_adjust_feedback(delta) */
-    CC_TARGET_FILTER_LFO_DEPTH,         /* voice_adjust_lfo_filter_depth(delta) */
-    CC_TARGET_MUTATION_RATE,            /* gen_force_mutate() (future) */
     CC_TARGET_COMPRESSOR_THRESH,        /* compressor_adjust_threshold(delta) */
     CC_TARGET_SUSTAIN,                  /* CC#64 pedal (065): raw VALUE
                                            semantics (>= 64 down, < 64 up),
@@ -102,8 +85,7 @@ typedef enum {
                                            sounding voice on the channel;
                                            value byte deliberately ignored
                                            (MIDI defines it as 0 - liberal
-                                           acceptance). Appended last per
-                                           the no-renumbering contract. */
+                                           acceptance). */
 } cc_target_t;
 
 /* One entry of the static CC_MAP[128]. target=CC_TARGET_NONE means
@@ -113,7 +95,7 @@ typedef enum {
  * enum type is int-sized, which made the struct 8 B and CC_MAP
  * 1024 B - double data-model.md's 512 B budget (the drift the old
  * comment documented). Packed to 2 B/entry, CC_MAP is 256 B, inside
- * the spec budget (077 size reclaim). All 11 cc_target_t values fit
+ * the spec budget (077 size reclaim). All cc_target_t values fit
  * uint8_t; comparisons and switches promote back to int. */
 typedef struct {
     uint8_t target;   /* a cc_target_t value */
@@ -122,20 +104,16 @@ typedef struct {
 
 /* --- Audio-thread-side API (audio_midi.c) --- */
 void     audio_midi_init(int channel_filter);
-int      audio_midi_open(int device_index);
+int      audio_midi_open(int device_index);  /* 0; -1 no such device;
+                                                -2 devices there, but none
+                                                could be opened (index -1) */
 void     audio_midi_close(void);
 void     audio_midi_drain(void);          /* called from mixer.c render_chunk */
 void     audio_midi_enqueue(const midi_event_t *ev);  /* producer-side */
 int      audio_midi_list_devices(midi_input_device_t *out, int32_t *count);
 uint32_t audio_midi_drop_count(void);
 
-/* --- Platform backend hooks (audio_midi_linux.c / audio_midi_winmm.c) --- *
- * Phase 1+2: both backends return -1 so audio_play() (live mode) does     *
- * not activate any MIDI thread. US1 (T022/T023/T031-T035) replaces these   *
- * with the real pthread_create + snd_seq_event_input loop on Linux and    *
- * midiInOpen + midiInProc callback on Windows, plus the matching list-    *
- * devices enumerators (snd_seq_client_info + midiInGetDevCaps).            *
- */
+/* --- Platform backends (audio_midi_linux.c / audio_midi_winmm.c) --- */
 int  audio_midi_linux_init(int device_index);
 void audio_midi_linux_close(void);
 int  audio_midi_linux_list_devices(midi_input_device_t *out, int32_t *count);

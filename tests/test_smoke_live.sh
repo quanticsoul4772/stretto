@@ -6,19 +6,17 @@
 #     0 - clean exit (also good)
 #   anything else - bug / crash
 #
-# First, without any audio: the terminal is restored on exit. Then two
-# sub-checks:
-#   1. Audio smoke: ./synth --no-ui (drives audio via PulseAudio)
-#   2. MIDI smoke:  ./synth --midi --no-ui (drives ALSA sequencer
-#      via snd-seq-dummy loopback so the wildcard subscribe path is
-#      exercised; synthetic controller appears as a MIDI_GENERIC
-#      readable port)
+# First, without any audio: the terminal is restored on exit. Then, into
+# a null sink of its own, so that nothing is heard:
+#   1. ./synth --no-ui runs, and SIGTERM prints the resume line
+#   2. the terminal survives SIGTERM, q and Ctrl-Z
+#   3. MIDI (tests/midi_live.py): a Note On sent through the ALSA
+#      sequencer is heard within 1 s, and unplugging keyboards
 #
-# The two are skipped automatically if PulseAudio is unavailable (CI without
-# an audio server, or restricted container). The MIDI sub-check
-# is independently skipped if snd-seq-dummy is not available in
-# the kernel module search path (most production rigs + stock
-# Ubuntu runners have it; some minimal containers do not).
+# 1 and 2 need a PulseAudio server; 3 also needs the sequencer with the
+# "Midi Through" port (kernel module snd-seq-dummy) and python3-numpy.
+# What is missing is skipped - except with STRETTO_REQUIRE_LIVE=1, which
+# CI sets: there a skip is a failure.
 
 set -e
 cd "$(dirname "$0")/.."
@@ -27,7 +25,20 @@ cd "$(dirname "$0")/.."
 # fixed /tmp/stretto_* names collide across concurrent checkouts and
 # are plantable by other users on shared machines.
 ST=$(mktemp -d)
-trap 'rm -rf "$ST"' EXIT
+sink_module=
+cleanup() {
+    [ -z "$sink_module" ] || pactl unload-module "$sink_module" || true
+    rm -rf "$ST"
+}
+trap cleanup EXIT
+
+skip() {
+    if [ "${STRETTO_REQUIRE_LIVE:-0}" = 1 ]; then
+        echo "FAIL: $1 (STRETTO_REQUIRE_LIVE is set)"
+        exit 1
+    fi
+    echo "SKIP: $1"
+}
 
 # ----- Restore on exit (no audio needed) -----
 # Raw mode starts before the audio connects, so with no server to reach
@@ -58,7 +69,7 @@ fi
 # Probe PA availability. If pactl can't reach a server within
 # 1 second, skip the test rather than fail it.
 if ! timeout 1 pactl info >/dev/null 2>&1; then
-    echo "SKIP: no PulseAudio server reachable"
+    skip "no PulseAudio server reachable"
     exit 0
 fi
 
@@ -67,15 +78,40 @@ if [ ! -x ./synth ]; then
     exit 1
 fi
 
-echo "=== spawning ./synth for 2s ==="
-set +e
-timeout --preserve-status 2 ./synth --no-ui >/dev/null 2>&1 &
+# s16le at the synth's own rate: the monitor then carries its samples
+# unchanged, which tests/midi_live.py relies on.
+export PULSE_SINK="stretto_smoke_$$"
+sink_module=$(pactl load-module module-null-sink "sink_name=$PULSE_SINK" \
+              format=s16le rate=48000 channels=2) || {
+    sink_module=
+    unset PULSE_SINK
+    skip "cannot load a null sink"
+    exit 0
+}
+
+echo "=== ./synth plays for 2s ==="
+# timeout is the deadline if this script dies; it passes SIGTERM on. The
+# 2 s start once the synth plays: a cold start alone can take that long.
+timeout -k 5 --preserve-status 40 ./synth --no-ui --cutoff 90 --seed 5 \
+    >/dev/null 2>"$ST"/term_stderr &
 pid=$!
+playing=
+for _ in $(seq 1 100); do
+    kill -0 "$pid" 2>/dev/null || break
+    if timeout 5 pactl list sink-inputs | grep -q '"stretto"'; then playing=1; break; fi
+    sleep 0.2
+done
 sleep 2
-kill -TERM "$pid" 2>/dev/null
-wait $pid
+kill -TERM "$pid" 2>/dev/null || true
+set +e
+wait "$pid"
 rc=$?
 set -e
+if [ -z "$playing" ]; then
+    echo "FAIL: the synth never played (exit $rc); stderr was:"
+    cat "$ST"/term_stderr
+    exit 1
+fi
 
 case $rc in
     0|124|143)
@@ -90,6 +126,16 @@ case $rc in
         exit 1
         ;;
 esac
+
+# specs/004 SC-005: that run had a CLI flag and no UI, and was ended by
+# SIGTERM (from timeout). It must still say how to get it back.
+if grep -qx 'resume with: --seed 5 --cutoff 90' "$ST"/term_stderr; then
+    echo "PASS: SIGTERM in --no-ui prints the resume line"
+else
+    echo "FAIL: no resume line after SIGTERM in --no-ui; stderr was:"
+    cat "$ST"/term_stderr
+    exit 1
+fi
 
 # ----- Terminal-restore sub-checks (Linux signal handler + fcntl restore) -----
 # A: SIGTERM during live-with-UI mode must leave the PTY with ECHO and
@@ -106,9 +152,9 @@ esac
 # jobs with SIGINT ignored, so a SIGINT-based check would silently not
 # kill the synth. Both sub-checks need script(1) + python3 to drive a
 # real PTY; skipped cleanly if unavailable. These run BEFORE the MIDI
-# sub-check because its modprobe gate exits 0 on non-root runners.
+# checks because those may be skipped.
 if ! command -v script >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
-    echo "SKIP: script(1) or python3 unavailable; terminal-restore sub-checks skipped"
+    skip "script(1) or python3 unavailable; terminal-restore sub-checks skipped"
 else
     cat > "$ST"/term_probe.py <<'PYEOF'
 import termios, fcntl, os, sys
@@ -307,6 +353,17 @@ def overlay(b):
     if at < 0 or end < 0: return None
     return [line[:26] for line in b[at:end].split(b"\r\n")]
 
+def until(found, seconds=5):
+    """Read until found(everything read so far), or for that long. What
+    did not fit into the terminal comes on the next audio pass, so one
+    drain() can end in the middle."""
+    out = b""
+    end = time.time() + seconds
+    while time.time() < end and not found(out):
+        out += drain()
+        time.sleep(0.02)
+    return out
+
 def slowly(seconds):
     import select
     out = b""
@@ -318,8 +375,7 @@ def slowly(seconds):
     return out
 
 os.write(master, b"?")
-time.sleep(0.5)
-want = overlay(drain())
+want = overlay(until(overlay))
 if not want or len(want) < 18: die("TSTP-PTY-NO-HELP", child)
 os.write(master, b"?")
 time.sleep(1.5)
@@ -335,8 +391,7 @@ time.sleep(0.3)
 os.write(master, b"?")
 time.sleep(0.5)
 os.write(master, b"\x11")
-time.sleep(0.5)
-seen = drain()
+seen = until(lambda b: b.find(FRAME, max(b.find(CLEAR), 0)) > 0)
 if not 0 <= seen.find(CLEAR) < seen.find(FRAME):
     die("TSTP-PTY-HELP-NOT-CLEARED", child)
 
@@ -346,8 +401,8 @@ time.sleep(0.5); drain()
 os.write(master, b"\x1a")
 time.sleep(1); drain()
 os.write(master, b"fg\n")
-time.sleep(1)
-if b"(any key dismisses)" not in drain(): die("TSTP-PTY-NO-HELP-AFTER-FG", child)
+if b"(any key dismisses)" not in until(lambda b: b"(any key dismisses)" in b):
+    die("TSTP-PTY-NO-HELP-AFTER-FG", child)
 os.write(master, b"?")
 time.sleep(0.5); drain()
 
@@ -406,45 +461,14 @@ PYEOF
           "$ST"/q_check.sh "$ST"/q_stderr "$ST"/tstp_pty.py
 fi
 
-# ----- MIDI smoke sub-check (specs/003-midi-input/T039) -----
-# Try to load snd-seq-dummy. If modprobe fails (container without
-# the module, kernel built without SND_SEQUENCER, etc.), skip the
-# MIDI sub-check rather than fail the whole smoke test. We try
-# snd_seq_dummy (underscore form) too because some kernel module
-# registries use the underscore instead of the dash - whichever
-# modprobe resolves first wins.
-if ! modprobe snd-seq-dummy 2>/dev/null && ! modprobe snd_seq_dummy 2>/dev/null; then
-    echo "SKIP: snd-seq-dummy not loadable; MIDI smoke sub-check skipped"
-    exit 0
+# ----- MIDI (specs/003-midi-input FR-052, SC-006, FR-034) -----
+# 3584 is 14 << 8: the kernel gives "Midi Through" client 14, port 0.
+modprobe snd-seq-dummy 2>/dev/null || true      # works for root only
+if ! python3 -c 'import numpy' 2>/dev/null; then
+    skip "python3-numpy unavailable; MIDI checks skipped"
+elif ! ./synth --midi-list-devices 2>/dev/null | grep -q '^3584 Midi Through'; then
+    skip "no ALSA sequencer with snd-seq-dummy; MIDI checks skipped"
+else
+    echo "=== MIDI through the ALSA sequencer ==="
+    timeout -k 5 300 python3 tests/midi_live.py
 fi
-
-echo "=== spawning ./synth --midi --no-ui for 2s (snd-seq-dummy loopback) ==="
-set +e
-timeout --preserve-status 2 ./synth --midi --no-ui >/dev/null 2>&1 &
-pid=$!
-sleep 2
-kill -TERM "$pid" 2>/dev/null
-wait $pid
-rc=$?
-set -e
-
-case $rc in
-    0|124|143)
-        echo "PASS: --midi wildcard smoke (exit $rc)"
-        ;;
-    139)
-        echo "FAIL: SIGSEGV in --midi wildcard mode"
-        exit 1
-        ;;
-    *)
-        echo "FAIL: unexpected --midi wildcard exit code $rc"
-        exit 1
-        ;;
-esac
-
-# Best-effort cleanup of the virtual sequencer port so a subsequent
-# run sees a fresh loopback (modprobe -r may not always succeed
-# depending on consumer state - silence error to keep the smoke
-# test green on the happy path).
-modprobe -r snd-seq-dummy 2>/dev/null || true
-

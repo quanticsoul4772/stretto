@@ -164,8 +164,12 @@ TEST(main_render_arg_errors) {
     ASSERT_TRUE(strstr(g_err, "usage:") != NULL);
     ASSERT_EQ(RUN("--render", "abc", "/tmp/x.wav"), 1);
     ASSERT_TRUE(strstr(g_err, "render: seconds must be an integer, got \"abc\"") != NULL);
+    ASSERT_TRUE(strstr(g_err, "usage:") != NULL);
     ASSERT_EQ(RUN("--render", "0", "/tmp/x.wav"), 1);
     ASSERT_TRUE(strstr(g_err, "render: seconds must be in 1..3600, got 0") != NULL);
+    ASSERT_TRUE(strstr(g_err, "usage:") != NULL);
+    ASSERT_EQ(RUN("--render", "3601", "/tmp/x.wav"), 1);
+    ASSERT_TRUE(strstr(g_err, "usage:") != NULL);
 }
 
 /* ---- seed / usage / positional errors ---- */
@@ -173,6 +177,18 @@ TEST(main_render_arg_errors) {
 TEST(main_seed_must_be_unsigned) {
     ASSERT_EQ(RUN("--seed", "abc"), 1);
     ASSERT_TRUE(strstr(g_err, "seed: must be unsigned integer, got \"abc\"") != NULL);
+}
+
+/* FR-030: digits only, and it must fit. strtoul would take all of these. */
+TEST(main_seed_rejects_what_is_not_a_plain_number) {
+    static char *const bad[] = { "-5", "+5", "", " 5", "5 ", "0x10",
+                                 "4294967296", "99999999999999999999" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        ASSERT_EQ(RUN("--no-ui", "--seed", bad[i]), 1);
+        ASSERT_TRUE(strstr(g_err, "seed: must be unsigned integer, got \"") != NULL);
+    }
+    ASSERT_EQ(RUN("--no-ui", "--seed", "4294967295"), LIVE_SENTINEL);
+    ASSERT_EQ(RUN("--no-ui", "--seed", "007"), LIVE_SENTINEL);
 }
 
 TEST(main_unknown_flag_is_usage_error) {
@@ -239,13 +255,32 @@ TEST(main_midi_channel_guards) {
     ASSERT_EQ(RUN("--midi-channel", "5"), 1);
     ASSERT_TRUE(strstr(g_err,
         "--midi-channel: requires --midi or --midi-default") != NULL);
+    ASSERT_EQ(RUN("--midi-channel", "0", "--midi"), 1);
+    ASSERT_TRUE(strstr(g_err,
+        "--midi-channel: expected integer 1..16, got \"0\"") != NULL);
+    ASSERT_EQ(RUN("--midi-channel", "+5", "--midi"), 1);
+    ASSERT_EQ(RUN("--midi-channel", "", "--midi"), 1);
+}
+
+/* CT-6: the list wins over opening. */
+TEST(main_midi_with_list_devices_only_lists) {
+    ASSERT_EQ(RUN("--midi", "--midi-list-devices"), 0);
+    if (midi_device_count() == 0)
+        ASSERT_TRUE(strstr(g_err, "no MIDI input devices found\n") != NULL);
+    else
+        ASSERT_TRUE(strlen(g_out) > 0);
 }
 
 TEST(main_midi_index_bound) {
     ASSERT_EQ(RUN("--midi", "4294967295"), 1);
     ASSERT_TRUE(strstr(g_err,
-        "--midi: device index out of range: \"4294967295\" "
+        "--midi: bad device index \"4294967295\" "
         "(see --midi-list-devices)") != NULL);
+    /* "" was read as 0, the default device */
+    ASSERT_EQ(RUN("--midi", "", "--no-ui"), 1);
+    ASSERT_TRUE(strstr(g_err, "--midi: bad device index \"\" ") != NULL);
+    ASSERT_EQ(RUN("--midi", "5x", "--no-ui"), 1);
+    ASSERT_TRUE(strstr(g_err, "--midi: bad device index \"5x\" ") != NULL);
 }
 
 TEST(main_midi_explicit_index_unavailable) {
@@ -290,13 +325,25 @@ TEST(main_no_midi_render) {
     unlink(wav);
 }
 
+/* CT-12: the file is the same byte for byte as without --midi. */
 TEST(main_midi_ignored_in_render) {
-    char wav[] = "/tmp/stretto_tm_m_XXXXXX";
-    int fd = mkstemp(wav);
-    close(fd);
-    ASSERT_EQ(RUN("--midi", "--render", "1", wav, "--seed", "0"), 0);
-    ASSERT_TRUE(strstr(g_err, "MIDI: --midi is ignored in --render mode") != NULL);
-    unlink(wav);
+    static char a[44 + 4 * 48000 * 4 + 1], b[sizeof a];
+    size_t n[2];
+    for (int midi = 0; midi < 2; midi++) {
+        char wav[] = "/tmp/stretto_tm_m_XXXXXX";
+        int fd = mkstemp(wav);
+        ASSERT_EQ(midi ? RUN("--render", "4", wav, "--midi", "--seed", "0")
+                       : RUN("--render", "4", wav, "--seed", "0"), 0);
+        ASSERT_EQ(strstr(g_err, "MIDI: --midi is ignored in --render mode") != NULL,
+                  midi);
+        ssize_t k = pread(fd, midi ? b : a, sizeof a, 0);
+        n[midi] = k > 0 ? (size_t)k : 0;
+        close(fd);
+        unlink(wav);
+    }
+    ASSERT_EQ(n[0], sizeof a - 1);
+    ASSERT_EQ(n[1], n[0]);
+    ASSERT_TRUE(memcmp(a, b, n[0]) == 0);
 }
 
 TEST(main_midi_nonnumeric_arg_is_wildcard_then_positional) {

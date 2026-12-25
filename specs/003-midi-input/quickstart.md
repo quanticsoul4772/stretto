@@ -16,24 +16,26 @@ This document is a hands-on guide for using and developing the MIDI input featur
 
 Output (example, Linux):
 ```
-0: USB MIDI Controller
-1: Midi Through Port-0
-2: snd-dummy MIDI
+3584 Midi Through Midi Through Port-0
+5120 MPK mini 3 MPK mini 3 MIDI 1
 ```
+
+The number is what `--midi N` takes. On Linux it is `client * 256 + port` of
+the ALSA sequencer (3584 is `14:0`), on Windows it counts from 0.
 
 Output (example, Windows):
 ```
-0: USB MIDI Controller
-1: Microsoft GS Wavetable Synth
+0 USB MIDI Controller
+1 loopMIDI Port
 ```
 
 ### 1.2 Connect to a specific device
 
 ```bash
-./synth --midi              # wildcard: subscribe to every readable input port
-./synth --midi 1            # device index 1 (from --midi-list-devices)
-./synth --midi-default      # explicit device index 0
-./synth --midi --no-ui      # headless mode (no oscilloscope, no help row)
+./synth --midi              # every listed device (Windows: the first one)
+./synth --midi 5120         # the device with this number in the list
+./synth --midi-default      # the first listed device, same as --midi 0
+./synth --midi --no-ui      # without the display and the key commands
 ```
 
 ### 1.3 Filter to a specific MIDI channel
@@ -52,10 +54,6 @@ Output (example, Windows):
                                     # seeded renders stay byte-identical per Constitution III)
 ```
 
-### 1.5 Capture / cycle motif replay
-
-The existing `t` key cycles the captured motif (the most recent triggered note). With MIDI input, the captured motif updates automatically as you play — the last MIDI Note On becomes the next motif step.
-
 ---
 
 ## 2. CC mapping (which knob does what)
@@ -63,7 +61,7 @@ The existing `t` key cycles the captured motif (the most recent triggered note).
 | CC# | Name | Mapped to | Behavior |
 |---|---|---|---|
 | **1** | Mod Wheel | per-voice filter cutoff | additive, (value-64)×1 = -64..+63 units |
-| **7** | Channel Volume | master compressor threshold | additive, (value-64)×60 ≈ ±3800 units (around default 20000) |
+| **7** | Channel Volume | master compressor threshold | additive, (value-64)×60 = -3840..+3780 units (around default 20000) |
 | **64** | Sustain Pedal | damper hold (065) | value ≥ 64 holds Note Offs per channel; < 64 releases held notes |
 | **71** | Resonance / Timbre | per-voice filter resonance | additive, -64..+63 units |
 | **74** | Brightness / Cutoff | per-voice filter cutoff | additive, -64..+63 units (sums with CC#1) |
@@ -72,6 +70,8 @@ The existing `t` key cycles the captured motif (the most recent triggered note).
 | 16, 17, 19 | (GP1-4) | unassigned | ignored |
 | **123** | All Notes Off | releases the channel's notes (pedal-held survive until pedal-up) | value-independent |
 | (any other) | (unassigned) | unassigned | ignored |
+
+A knob has one position: repeating a value changes nothing, and turning back takes the change back.
 
 The mapping is intentionally hard-coded in v1 (per Constitution Principle VII — no partial features). A future spec may add user-configurable mappings (e.g., a `~/.stretto/midi-map.conf`).
 
@@ -84,7 +84,7 @@ The existing `keys.c` keyboard dispatcher is unaffected by `--midi`. Both input 
 | Key | Command |
 |---|---|
 | `Space` | Force mutation |
-| `+` / `-` | Tempo ±10 |
+| `+` / `-` | Tempo ±10 % |
 | `[` / `]` | FM mod depth -200 / +200 |
 | `s` | Cycle scale |
 | `g` / `G` | Gate length ±16 |
@@ -107,14 +107,14 @@ Standard Stretto build flow, with the new `-lasound` linker flag:
 
 ```bash
 # Linux build
-make                                    # default target: synth (strips to ~24 KB)
-make size                               # warn if past 24576 byte STRIP_TARGET
+make                                    # default target: synth (strips to ~53 KB)
+make size                               # all sizes and their limits
 
 # Linux tests
 make test                               # bit-exact 16-s SHA-256 regression (gates --no-midi byte-identity)
 make test-unit                          # all per-module tests (incl. new test_midi)
 make test-multiseed                     # 4-seed audio-characteristic bounds
-make test-smoke                         # live-mode 2s + new virtual-MIDI loopback step
+make test-smoke                         # live mode, terminal and MIDI loopback
 
 # Linux coverage
 make coverage                           # per-file line coverage; new audio_midi.c must be ≥90%
@@ -133,42 +133,37 @@ make debug                              # synth_debug (-O0 -g -DDEBUG)
 
 ### 5.1 Linux
 
-**Required runtime dependency**: `libasound2` (the shared library, not the headers). Preinstalled on `ubuntu-latest` GitHub Actions runners and on all mainstream desktop distros.
+**Required runtime dependency**: `libasound2` (the shared library, not the headers). Present on all mainstream desktop distros.
 
 **Required build dependency**: `libasound2-dev` (headers + shared library). Install with:
 ```bash
 sudo apt install libasound2-dev
 ```
 
-**Static linking is not supported** — would blow the 24 KB binary budget by ~1 MB. The Makefile uses dynamic linking via `-lasound` (mirrors the existing `-lpulse` pattern).
+**Static linking is not supported** — would add about 1 MB to a 56 KB budget. The Makefile uses dynamic linking via `-lasound` (mirrors the existing `-lpulse` pattern).
 
 **MIDI subsystem check**:
 ```bash
 aconnect -l             # list ALSA sequencer clients/ports
-amidi -d -p <client>:<port>  # dump MIDI input from a port (useful for debugging)
+aseqdump -p <client>:<port>   # print the events of a port (useful for debugging)
 ```
 
 ### 5.2 Windows
 
 **Required runtime dependency**: none beyond the standard `winmm` (which is part of every Windows install). The MinGW cross-compile links `-lwinmm` (already in the Makefile for `waveOut*`).
 
-**Device enumeration**: `midiInGetDevCaps()` is called at synth startup when `--midi-list-devices` is given. On modern Windows 10/11 this typically returns the Microsoft GS Wavetable Synth (index 0) and any class-compliant USB MIDI devices.
-
-**MIDI subsystem check**:
-- Settings → Sound → MIDI devices (Windows 10/11 Settings app)
-- Or `mmdiag /m` (from Windows SDK)
+**Device enumeration**: `--midi-list-devices` calls `midiInGetDevCaps()` and lists input devices only. The Microsoft GS Wavetable Synth is an output and does not appear. Without a keyboard or a virtual port such as loopMIDI the list is empty.
 
 ### 5.3 MIDI loopback for the smoke test
 
-The new smoke-test step on Linux uses `snd-seq-dummy` (a kernel module) + `amidi` (a userspace tool) to create a virtual MIDI loopback. Both are part of the standard `alsa-utils` and `linux-modules` packages.
+`tests/midi_live.py` sends a Note On to the "Midi Through" port of the kernel module `snd-seq-dummy`, records what Stretto plays into a silent PulseAudio sink, and looks for the note within 1 s.
 
-**Setup**:
 ```bash
-sudo modprobe snd-seq-dummy     # provides "snd-dummy MIDI" sequencer client
-# snd-seq-dummy registers a client named "snd-dummy" with one MIDI port
+sudo modprobe snd-seq-dummy     # Ubuntu: from linux-modules-extra-$(uname -r)
+make test-smoke
 ```
 
-The smoke test auto-skips this step if the module isn't loadable (e.g., on CI runners without `sudo` or without kernel module support).
+Without the module, PulseAudio or `python3-numpy` the step is skipped, except with `STRETTO_REQUIRE_LIVE=1`, which CI sets.
 
 ---
 
@@ -184,10 +179,10 @@ make test
 make test-unit   # test_midi should appear in the output
 
 # 3. New smoke test step (if libasound + snd-seq-dummy available)
-make test-smoke  # look for the new "[midi loopback] Note On → audio" line
+make test-smoke  # "PASS: Note On through the loopback: heard after ... ms"
 
 # 4. Manual: connect a USB MIDI controller and play
-./synth --midi-list-devices   # confirm your device is at index 0 (or 1, etc.)
+./synth --midi-list-devices   # your device is in the list
 ./synth --midi                # play!
 ```
 

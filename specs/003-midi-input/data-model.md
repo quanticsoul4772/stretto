@@ -51,7 +51,8 @@ enum {
 **Definition**:
 ```c
 typedef struct {
-    int32_t  index;       /* 0-based, matches --midi <N> CLI argument */
+    int32_t  index;       /* what --midi <N> takes: 0, 1, ... on Windows,
+                             (client << 8) | port on Linux */
     char     name[64];    /* Human-readable device name; truncated if longer */
 } midi_input_device_t;
 ```
@@ -61,7 +62,7 @@ typedef struct {
 **Relationships**: Each `midi_input_device_t.index` corresponds to one `midi_event_t` stream — the device at index N is the one whose events are enqueued to the ring buffer when `synth --midi N` is set.
 
 **Lifecycle**: Created on demand by `audio_midi_list_devices(midi_input_device_t *out, int32_t *count)` which:
-1. Calls the platform-specific enumerate function (`audio_midi_linux.c: enumerate_via_snd_seq_client_info` / `audio_midi_winmm.c: enumerate_via_midiInGetDevCaps`)
+1. Calls the platform-specific enumerate function (`audio_midi_linux_list_devices` / `audio_midi_winmm_list_devices`)
 2. Populates the output array
 3. Sets `*count` to the populated length
 4. Returns
@@ -69,7 +70,7 @@ typedef struct {
 The struct is **not retained** past the print step of `--midi-list-devices`.
 
 **Platform-specific note**:
-- Linux: ALSA sequencer enumerates all clients/ports that have a `MIDI_GENERIC` or `MIDI_KEYBOARD` capability. The synth's own announce-port (if any) is excluded.
+- Linux: ALSA sequencer enumerates all ports that can be read (`CAP_READ`) and are of type `MIDI_GENERIC`. The synth's own port can only be written to, so it is not among them.
 - Windows: `midiInGetDevCaps` returns up to `midiInGetNumDevs()` devices; index is the 0-based positional index.
 
 ---
@@ -109,7 +110,7 @@ typedef struct {
 [OPEN]  --callback enqueue-->    [OPEN] (events in queue)
 [OPEN]  --audio_midi_drain()-->  [OPEN] (events consumed)
 [OPEN]  --audio_midi_close()-->  [READY]  (when --midi was runtime-only)
-[OPEN]  --device disconnect-->   [OPEN_DEGRADED] (per Q3: thread exits; synth continues)
+[OPEN]  --last device disconnects--> [OPEN_DEGRADED] (per Q3: thread exits; synth continues)
 [OPEN_DEGRADED]  --audio_midi_close()--> [READY]
 [READY] --audio_midi_open(N)-->  [OPEN] (re-arm)
 [READY/OPEN] --process exit-->   [UNINIT] (no explicit shutdown needed; arena reset on process exit)
@@ -129,12 +130,9 @@ typedef enum {
     CC_TARGET_RESONANCE,         /* per-voice filter resonance; call voice_adjust_resonance(delta) */
     CC_TARGET_REVERB_WET,        /* reverb wet mix; call reverb_adjust_wet(delta) */
     CC_TARGET_DELAY_WET,         /* delay wet mix; call delay_adjust_wet(delta) */
-    CC_TARGET_DELAY_FEEDBACK,    /* delay feedback; call delay_adjust_feedback(delta) */
-    CC_TARGET_FILTER_LFO_DEPTH,  /* filter LFO depth; call voice_adjust_lfo_filter_depth(delta) */
-    CC_TARGET_MUTATION_RATE,     /* mutates the generative mutation rate; call gen_force_mutate() or similar */
     CC_TARGET_COMPRESSOR_THRESH, /* master compressor threshold; call compressor_adjust_threshold(delta) */
     CC_TARGET_SUSTAIN,           /* (Amended 2026-07-11, 065) CC#64 pedal: raw VALUE semantics, not (V-64)*scale */
-    CC_TARGET_ALL_NOTES_OFF      /* (Amended 2026-07-11, 067) CC#123: Note Off per sounding note; appended LAST per the no-renumbering contract */
+    CC_TARGET_ALL_NOTES_OFF      /* (Amended 2026-07-11, 067) CC#123: Note Off per sounding note */
 } cc_target_t;
 
 typedef struct {
@@ -142,7 +140,7 @@ typedef struct {
                         (Amended 2026-07-12, 077: stored as uint8_t - the
                         enum type is int-sized, which made the struct 8 B
                         and CC_MAP 1024 B, double this spec's budget; all
-                        11 enum values fit uint8_t and comparisons promote
+                        enum values fit uint8_t and comparisons promote
                         back to int. The explicit _pad byte is gone.) */
     int8_t  scale;   /* 0 if target=NONE; else signed scale applied to (CC value - 64) */
 } cc_map_entry_t;
@@ -167,13 +165,13 @@ static const cc_map_entry_t CC_MAP[128] = {
     [74] = { .target = CC_TARGET_CUTOFF,           .scale = +1  },  /* Brightness / Cutoff */
     [91] = { .target = CC_TARGET_REVERB_WET,       .scale = +1  },  /* Reverb Send */
     [93] = { .target = CC_TARGET_DELAY_WET,        .scale = +1  },  /* Chorus / Delay Send (often used for delay) */
-    [123]= { .target = CC_TARGET_ALL_NOTES_OFF },          /* All Notes Off (067): Note Off per sounding note; pedal-held survive. CC_TARGET_ALL_NOTES_OFF is appended LAST in cc_target_t per the no-renumbering contract. */
+    [123]= { .target = CC_TARGET_ALL_NOTES_OFF },          /* All Notes Off (067): Note Off per sounding note; pedal-held survive. */
     /* ... all other indices: { .target = CC_TARGET_NONE } ... */
 };
 ```
 
 **Validation rules**:
-- `target ∈ {CC_TARGET_NONE, ...}` (enum)
+- `target ∈ {CC_TARGET_NONE, ...}` (enum). Amended 2026-12-25: three targets no CC used (delay feedback, filter LFO depth, mutation rate; the last a stub) are gone, per Constitution VII
 - `scale ∈ [-128, +127]` (int8_t)
 - CCs with `target = CC_TARGET_NONE` are silently dropped
 
@@ -184,9 +182,9 @@ static const cc_map_entry_t CC_MAP[128] = {
   - **Channel filter** (per FR-004, M1 fix): if `--midi-channel N` is set (1..16) and the event's `channel` field != N, the event is silently dropped here, BEFORE the CC_MAP lookup. Default (`N=0`) means accept all channels.
   - `entry = CC_MAP[C]`
   - If `entry.target == CC_TARGET_NONE`: drop
-  - Else: `delta = (V - 64) * entry.scale`
-  - Dispatch: call the appropriate `voice_adjust_cutoff(delta)` / `reverb_adjust_wet(delta)` / etc.
-- Multiple CCs targeting the same parameter sum additively (per FR-022), because each CC dispatch calls the `adjust_*` function with a delta and those functions are additively composable.
+  - Else: `delta = (V - 64) * entry.scale - applied[C]`, where `applied[C]` is what this controller has changed the parameter by so far (0 after `audio_midi_init()`). Nothing happens when delta is 0
+  - Dispatch: call the appropriate `voice_adjust_cutoff(delta)` / `reverb_adjust_wet(delta)` / etc., then add to `applied[C]` what the parameter really changed by, which is less at the end of its range. (Amended 2026-12-25: until then every message added its whole delta again)
+- Multiple CCs targeting the same parameter sum additively (per FR-022), because each controller remembers and moves only its own share.
 
 **Channel filter placement rationale** (M1 fix): the filter runs in the **audio-thread consumer** (inside `audio_midi_drain()`), NOT in the producer-side platform callback. This honors FR-033 (the audio thread is the only consumer; the callback must not call into the audio thread directly) and keeps the producer side channel-agnostic — the ALSA / winmm callbacks enqueue every event they've parsed, regardless of `--midi-channel N`. The same channel filter applies uniformly to Note On (before `voice_pool_trigger_midi`), Note Off (before `voice_pool_release_midi`), and CC (before `CC_MAP[C]` lookup); the drain function is the single point where the filter is consulted so the three event-type paths commit to identical behavior.
 
@@ -221,8 +219,8 @@ void voice_pool_release_midi(uint8_t key, uint8_t channel);
 
 `voice_pool_trigger_midi`:
 1. Walk all N_VOICES (= 11) voices. Pick the first one where `env_phase == ENV_OFF` (idle).
-2. If none idle, pick the one with `env_phase == ENV_R` (release) and **minimum `env_time`** (oldest in release per Q1). This is the Q1 voice-stealing rule.
-3. If none in release either, pick the voice with minimum `env_time` regardless of phase (Q1 fallback).
+2. If none idle, pick the one with `env_phase == ENV_R` (release) and **maximum `env_time`** (longest in release, per Q1: `env_time` starts again at 0 in every envelope phase). This is the Q1 voice-stealing rule.
+3. If none in release either, pick the voice that was triggered longest ago, whoever triggered it (Q1 fallback). `env_time` cannot tell, so `voice.zig` stamps every trigger - role, drum and MIDI - with a running number. (Steps 2 and 3 corrected 2026-12-25)
 4. Call `voice_trigger()` on the chosen voice with `note` mapped to the active scale:
    - `scaled_note = SCALES[cur_scale][note % 7] + (note / 7 - 5) * 12` (per FR-010; octave offset clamped to [-2*12, +4*12] to keep the playable range reasonable; will be tuned empirically)
 5. Set `voice->type = VOICE_FM` (per FR-010 — MIDI fixed at FM since external triggers are not on the 16-step Euclidean grid).

@@ -353,6 +353,7 @@ clean:
 	       tests/unit/test_lsystem tests/unit/test_chord_progression \
 	       tests/unit/test_section tests/unit/test_density \
 	       tests/unit/test_motif tests/unit/test_midi \
+	       tests/unit/test_midi_linux tests/unit/test_midi_winmm \
 	       tests/unit/test_mixer tests/unit/test_wav tests/unit/test_keys \
 	       tests/unit/test_resume tests/unit/test_main \
 	       tests/unit/test_ui \
@@ -450,6 +451,7 @@ test: synth
 	./tests/test_spec_budget_check.sh
 	./tests/test_spec_budget_amend.sh
 	./tests/test_size_budget_gate.sh
+	./tests/test_no_todo.sh
 
 # Unit tests. Each tests/unit/test_*.c links against OBJS_NO_MAIN
 # (all modules except main.o) and runs as a standalone binary.
