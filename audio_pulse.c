@@ -8,7 +8,13 @@
 #include <stdint.h>
 #include <pulse/pulseaudio.h>
 
-#define LATENCY_US     300000
+/* How much sound is queued, the server's own buffer included: what a key
+   or note has to wait for. It starts short, and each time the server
+   reports that it ran dry it doubles, up to the limit: three times. */
+#define QUEUE_FRAMES      3072u     /* 64 ms */
+#define QUEUE_MAX_FRAMES 24576u     /* 512 ms */
+#define QUEUE_MAX_US    512000u
+#define FRAME_BYTES          4u
 
 /* Threaded-mainloop callbacks: each just signals the mainloop so
    the main thread can re-check stream/context state. */
@@ -23,6 +29,13 @@ static void pa_stream_state_cb(pa_stream *s, void *userdata) {
 static void pa_stream_write_cb(pa_stream *s, size_t length, void *userdata) {
     (void)s; (void)length;
     pa_threaded_mainloop_signal((pa_threaded_mainloop *)userdata, 0);
+}
+
+/* Written by the mainloop thread, which holds the mainloop lock then. */
+static int ran_dry;
+static void pa_underflow_cb(pa_stream *s, void *userdata) {
+    (void)s; (void)userdata;
+    ran_dry = 1;
 }
 
 static void restore_terminal(void) {
@@ -113,16 +126,20 @@ void audio_play(void) {
     pa_stream *stream = pa_stream_new(ctx, "music", &ss, NULL);
     pa_stream_set_state_callback(stream, pa_stream_state_cb, ml);
     pa_stream_set_write_callback(stream, pa_stream_write_cb, ml);
+    pa_stream_set_underflow_callback(stream, pa_underflow_cb, NULL);
 
     pa_buffer_attr ba;
     ba.maxlength = (uint32_t)-1;
-    ba.tlength = (uint32_t)((uint64_t)SAMPLE_RATE * 4u * LATENCY_US / 1000000u);
+    ba.tlength = QUEUE_FRAMES * FRAME_BYTES;
     ba.prebuf = (uint32_t)-1;
     ba.minreq = (uint32_t)-1;
     ba.fragsize = (uint32_t)-1;
 
+    /* ADJUST_LATENCY makes tlength the whole delay. Without it the server
+       puts a buffer of its own, nearly as long, on top. */
     if (pa_stream_connect_playback(stream, NULL, &ba,
-            PA_STREAM_INTERPOLATE_TIMING | PA_STREAM_AUTO_TIMING_UPDATE,
+            PA_STREAM_INTERPOLATE_TIMING | PA_STREAM_AUTO_TIMING_UPDATE |
+            PA_STREAM_ADJUST_LATENCY,
             NULL, NULL) < 0) {
         fprintf(stderr, "pa: connect_playback %s\n",
                 pa_strerror(pa_context_errno(ctx)));
@@ -143,24 +160,33 @@ void audio_play(void) {
     int16_t *buf = arena_alloc(BUFFER_FRAMES * 2 * sizeof(int16_t));
     size_t buf_bytes = BUFFER_FRAMES * 2u * sizeof(int16_t);
 
+    pa_usec_t last = pa_rtclock_now(), stopped = 0;
+    void (*render)(int16_t *, uint32_t) = render_first;
     for (;;) {
-        render_chunk(buf, BUFFER_FRAMES);
-
+        /* Wait first and render afterwards: a key or note that comes
+           meanwhile is then in this chunk, not in the one after it. Any
+           request is answered with a whole chunk; the server takes more
+           than it asked for. Waiting until a whole one fits would leave
+           up to a chunk of the short queue unused. */
         pa_threaded_mainloop_lock(ml);
-        while (pa_stream_writable_size(stream) < buf_bytes) {
+        while (pa_stream_writable_size(stream) == 0) {
             pa_threaded_mainloop_wait(ml);
         }
-        if (pa_stream_write(stream, buf, buf_bytes, NULL, 0, PA_SEEK_RELATIVE) < 0) {
-            pa_threaded_mainloop_unlock(ml);
-            fprintf(stderr, "pa: write %s\n",
-                    pa_strerror(pa_context_errno(ctx)));
-            exit(1);
+        /* Ctrl-Z, or the computer slept: the longest queue would have run
+           dry too, so that does not count. The report may come late. */
+        pa_usec_t now = pa_rtclock_now();
+        if (now - last > QUEUE_MAX_US) stopped = now;
+        last = now;
+        if (ran_dry) {
+            ran_dry = 0;
+            if (now - stopped > QUEUE_MAX_US &&
+                ba.tlength < QUEUE_MAX_FRAMES * FRAME_BYTES) {
+                ba.tlength *= 2;
+                pa_operation *op = pa_stream_set_buffer_attr(stream, &ba, NULL, NULL);
+                if (op) pa_operation_unref(op);
+            }
         }
         pa_threaded_mainloop_unlock(ml);
-
-        if (!ui_get_no_ui() && !ui_help_visible()) {
-            ui_draw_portrait(buf, BUFFER_FRAMES, 0);
-        }
 
         char ch;
         while (ui_term_read_key(&ch)) {
@@ -183,6 +209,22 @@ void audio_play(void) {
                 fputs(ui_get_resume_line(), stderr);
                 exit(0);
             }
+        }
+
+        render(buf, BUFFER_FRAMES);
+        render = render_chunk;
+
+        pa_threaded_mainloop_lock(ml);
+        if (pa_stream_write(stream, buf, buf_bytes, NULL, 0, PA_SEEK_RELATIVE) < 0) {
+            pa_threaded_mainloop_unlock(ml);
+            fprintf(stderr, "pa: write %s\n",
+                    pa_strerror(pa_context_errno(ctx)));
+            exit(1);
+        }
+        pa_threaded_mainloop_unlock(ml);
+
+        if (!ui_get_no_ui() && !ui_help_visible()) {
+            ui_draw_portrait(buf, BUFFER_FRAMES, 0);
         }
     }
 }

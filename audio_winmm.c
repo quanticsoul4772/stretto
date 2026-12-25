@@ -10,11 +10,14 @@
 #include <windows.h>
 #include <mmsystem.h>
 
-/* Four cycling buffers of BUFFER_FRAMES each (~21 ms at 48 kHz).
-   Total buffered latency ~85 ms. CALLBACK_EVENT means the main
-   thread waits on a single event handle for buffer completion -
-   no callback function needed. */
-#define WAVE_BUFFERS 4
+/* Three cycling buffers of BUFFER_FRAMES each (~21 ms at 48 kHz), 64 ms
+   in all: what a key or note has to wait for. When one has played, the
+   loop has the time of the other two to refill it: measured, it may be
+   30 ms late. With two buffers, 16 ms late was a gap, and a busy
+   computer can hold it up for 31 ms (specs/006, Draw time). CALLBACK_EVENT means the
+   main thread waits on a single event handle for buffer completion - no
+   callback function needed. */
+#define WAVE_BUFFERS 3
 static HWAVEOUT hwo;
 static WAVEHDR  wave_hdrs[WAVE_BUFFERS];
 static int16_t *wave_bufs[WAVE_BUFFERS];
@@ -76,27 +79,26 @@ void audio_play(void) {
         waveOutPrepareHeader(hwo, &wave_hdrs[i], sizeof(WAVEHDR));
     }
 
-    /* Prime all four buffers and submit them so playback starts
+    /* Prime all the buffers and submit them so playback starts
        immediately. */
     for (int i = 0; i < WAVE_BUFFERS; i++) {
-        render_chunk(wave_bufs[i], BUFFER_FRAMES);
+        if (i == 0) render_first(wave_bufs[i], BUFFER_FRAMES);
+        else        render_chunk(wave_bufs[i], BUFFER_FRAMES);
         waveOutWrite(hwo, &wave_hdrs[i], sizeof(WAVEHDR));
     }
+
+    /* With every processor busy this thread otherwise waits its turn too
+       long, and the sound has gaps. It is busy for less than 2% of the time. */
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 
     int next = 0;
     for (;;) {
         while (!(wave_hdrs[next].dwFlags & WHDR_DONE)) {
             WaitForSingleObject(wave_event, INFINITE);
         }
-        render_chunk(wave_bufs[next], BUFFER_FRAMES);
-        waveOutWrite(hwo, &wave_hdrs[next], sizeof(WAVEHDR));
-        next = (next + 1) % WAVE_BUFFERS;
 
-        if (!ui_get_no_ui() && !ui_help_visible()) {
-            ui_draw_portrait(wave_bufs[next], BUFFER_FRAMES,
-                             (wave_hdrs[next].dwFlags & WHDR_DONE) != 0);
-        }
-
+        /* Keys after the wait, right before rendering: one that came
+           meanwhile is then in this chunk, not in the one after it. */
         char ch;
         while (ui_term_read_key(&ch)) {
             if (keys_dispatch(ch) == KEY_QUIT) {
@@ -107,6 +109,15 @@ void audio_play(void) {
                 fputs(ui_get_resume_line(), stderr);
                 exit(0);
             }
+        }
+
+        render_chunk(wave_bufs[next], BUFFER_FRAMES);
+        waveOutWrite(hwo, &wave_hdrs[next], sizeof(WAVEHDR));
+        next = (next + 1) % WAVE_BUFFERS;
+
+        if (!ui_get_no_ui() && !ui_help_visible()) {
+            ui_draw_portrait(wave_bufs[next], BUFFER_FRAMES,
+                             (wave_hdrs[next].dwFlags & WHDR_DONE) != 0);
         }
     }
 }

@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""Live MIDI checks for tests/test_smoke_live.sh (FR-052, FR-034).
+"""Live sound and MIDI checks for tests/test_smoke_live.sh.
 
-Needs the ALSA sequencer (/dev/snd/seq) with the "Midi Through" port of
-snd-seq-dummy, and a PulseAudio null sink at 48 kHz s16 stereo, named in
-PULSE_SINK. Nothing is audible.
+    midi_live.py sound    how soon the first sound comes, how the queue
+                          grows, and how soon a key is heard (specs/001
+                          SC-001, SC-007)
+    midi_live.py midi     a Note On is heard, and how soon; unplugging
+                          (specs/003 FR-052, FR-034, SC-001)
+
+Needs a PulseAudio null sink at 48 kHz s16 stereo, named in PULSE_SINK;
+nothing is audible. "midi" also needs the ALSA sequencer (/dev/snd/seq)
+with the "Midi Through" port of snd-seq-dummy.
 
 How a note is told from the music: with a fixed --seed the music is the
 same sample for sample as a render of that seed. So the recording must
@@ -12,10 +18,16 @@ check is then repeated without sending the note, and has to fail: a test
 that finds a note in anything cannot pass.
 """
 import ctypes
+import fcntl
 import os
+import pty
+import re
+import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 
@@ -23,6 +35,8 @@ import numpy as np
 
 RATE = 48000
 SEED = "7"
+NOTE_LIMIT = 0.15               # s from sending a note to hearing it
+START_LIMIT = 1.0               # s from starting ./synth to the first sound
 SINK = os.environ["PULSE_SINK"]
 THROUGH = (14, 0)               # snd-seq-dummy, fixed by the kernel
 
@@ -80,25 +94,48 @@ class Session:
     """The synth playing into the null sink, and a recording of it. Both
     are stopped on every path, and die on their own at the deadline."""
 
-    def __init__(self, args, deadline=40):
+    def __init__(self, args, deadline=40, ui=False, seed=SEED, settle=1):
         self.data = bytearray()
+        self.heard_at = None        # when the first sound arrived
         self.rec = subprocess.Popen(
             ["timeout", "-k", "2", str(deadline), "parec", "--raw",
              "--format=s16le", f"--rate={RATE}", "--channels=2",
              "--latency-msec=20", f"--device={SINK}.monitor"],
             stdout=subprocess.PIPE)
         threading.Thread(target=self._read, daemon=True).start()
-        time.sleep(1)
-        self.synth = subprocess.Popen(
-            ["timeout", "--foreground", "-k", "2", str(deadline), "./synth",
-             "--no-ui", "--seed", SEED] + args,
-            stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        time.sleep(settle)
+        self.started_at = time.monotonic()
+        cmd = ["timeout", "--foreground", "-k", "2", str(deadline),
+               "./synth", "--seed", seed] + args
+        self.term = None
+        if ui:                      # on a terminal, with the display
+            self.term, slave = pty.openpty()
+            fcntl.ioctl(slave, termios.TIOCSWINSZ,
+                        struct.pack("HHHH", 60, 240, 0, 0))
+            self.synth = subprocess.Popen(
+                cmd, stdin=slave, stdout=slave, stderr=subprocess.PIPE,
+                start_new_session=True, env=dict(os.environ, LC_ALL="C.UTF-8"))
+            os.close(slave)
+            threading.Thread(target=self._drain, daemon=True).start()
+        else:
+            self.synth = subprocess.Popen(
+                cmd + ["--no-ui"], stdin=subprocess.DEVNULL,
+                stderr=subprocess.PIPE)
+
+    def _drain(self):
+        try:
+            while os.read(self.term, 65536):
+                pass
+        except OSError:             # the synth is gone
+            pass
 
     def _read(self):
         while True:
             b = os.read(self.rec.stdout.fileno(), 65536)
             if not b:
                 return
+            if self.heard_at is None and b.strip(b"\0"):
+                self.heard_at = time.monotonic()
             self.data += b
 
     def now(self):
@@ -151,12 +188,37 @@ def difference(live, ref):
     return (a + int(off[0]) if len(off) else None), a, d
 
 
+def key_is_heard(ref):
+    """specs/001 SC-007, with the display on a 240x60 terminal: r turns
+    the reverb down, so the sound leaves the render with it."""
+    def run(left):
+        with Session([], ui=True) as s:
+            time.sleep(4)
+            at = s.now()
+            os.write(s.term, b"rrr")
+            time.sleep(1)
+            where, _, _ = difference(s.audio(), ref)
+        if where is not None and where >= at:
+            late = (where - at) / RATE
+            if late <= NOTE_LIMIT:
+                print(f"PASS: a key is heard after {late * 1000:.0f} ms")
+                return True
+            raise SystemExit(f"FAIL: the key was heard after "
+                             f"{late * 1000:.0f} ms, limit {NOTE_LIMIT * 1000:.0f}")
+        if not left:
+            raise SystemExit("FAIL: the key was not heard" if where is None else
+                             "FAIL: the recording left the render before the key")
+        return False
+    with_retries(run)
+
+
 class NoNote(SystemExit):
     pass
 
 
 def expect_note(s, ref, send, stop, what, tries_left):
-    """Send a note now; it must appear in the recording within 1 s."""
+    """Send a note now; it must appear in the recording in time. What is
+    measured includes the recorder, which is up to about 20 ms behind."""
     time.sleep(0.2)
     at = s.now()
     send()
@@ -182,8 +244,9 @@ def expect_note(s, ref, send, stop, what, tries_left):
             return False            # dropped audio again
         raise SystemExit(f"FAIL: {what}: what changed is not the note")
     late = (where - at) / RATE
-    if late > 1:
-        raise SystemExit(f"FAIL: {what}: the note came after {late:.2f} s")
+    if late > NOTE_LIMIT:
+        raise SystemExit(f"FAIL: {what}: the note came after {late * 1000:.0f} "
+                         f"ms, limit {NOTE_LIMIT * 1000:.0f}")
     print(f"PASS: {what}: heard after {late * 1000:.0f} ms")
     return True
 
@@ -195,6 +258,60 @@ def with_retries(run):
     for left in (2, 1, 0):
         if run(left):
             return
+
+
+def first_sound(_ref):
+    """specs/001 SC-001. No retry: a slow start is what this looks for.
+    Seed 293 begins with four seconds of silence, which live playback
+    leaves out. A null sink that was idle can sleep for up to 2 s before
+    it plays anything; the recorder wakes it in that time."""
+    with Session([], seed="293", settle=2.5) as s:
+        time.sleep(3)
+        if s.heard_at is None:
+            raise SystemExit("FAIL: no sound within 3 s of the start")
+        took = s.heard_at - s.started_at
+        if took > START_LIMIT:
+            raise SystemExit(f"FAIL: first sound after {took:.2f} s")
+        print(f"PASS: first sound {took * 1000:.0f} ms after the start")
+
+
+def queued_ms():
+    """The synth's queue as PulseAudio reports it, the largest of a few."""
+    most = 0
+    for _ in range(10):
+        out = subprocess.run(["pactl", "list", "sink-inputs"], timeout=5,
+                             capture_output=True, text=True,
+                             env=dict(os.environ, LC_ALL="C")).stdout
+        for one in out.split("Sink Input #")[1:]:
+            if 'application.name = "stretto"' in one:
+                n = re.findall(r"(?:Buffer|Sink) Latency: (\d+) usec", one)
+                most = max(most, sum(map(int, n)) / 1000)
+        time.sleep(0.05)
+    return most
+
+
+def queue_grows(_ref):
+    """The queue starts short. When the synth is held up so long that it
+    runs dry, it gets longer, but not without end."""
+    with Session([]) as s:
+        time.sleep(3)
+        start = queued_ms()
+        seen = []
+        for _ in range(8):
+            pid = s.pid()
+            os.kill(pid, signal.SIGSTOP)
+            time.sleep(0.35)            # over 512 ms would not count
+            os.kill(pid, signal.SIGCONT)
+            time.sleep(0.8)
+            seen.append(queued_ms())
+    what = f"{start:.0f} ms, then " + ", ".join(f"{q:.0f}" for q in seen)
+    if not 20 <= start <= 100:
+        raise SystemExit(f"FAIL: the queue does not start short: {what}")
+    if max(seen) < 2 * start:
+        raise SystemExit(f"FAIL: the queue does not grow: {what}")
+    if max(seen) > 600:
+        raise SystemExit(f"FAIL: the queue has no limit: {what}")
+    print(f"PASS: the queue grows when it runs dry, up to a limit: {what}")
 
 
 def note_through_loopback(ref):
@@ -283,7 +400,11 @@ def unconnectable_keyboard(_ref):
     print("PASS: a port that cannot be connected is an error")
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and sys.argv[1:] == ["sound"]:
+    first_sound(None)
+    queue_grows(None)
+    key_is_heard(wav(30))
+elif __name__ == "__main__":
     reference = wav(30)
     note_through_loopback(reference)
     fails_without_the_note(reference)

@@ -5,8 +5,43 @@
 #include "../../voice.h"
 #include "../../effects.h"
 #include <stdint.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #define ensure_init() test_init_synth()
+
+static int has_sound(const int16_t *b) {
+    for (int i = 0; i < BUFFER_FRAMES * 2; i++) if (b[i]) return 1;
+    return 0;
+}
+
+/* Some seeds begin with silence, 293 with four seconds of it. Live, the
+   first buffer is the first one with something in it, and it is the
+   same as in a render. First in this file, for a fresh synth. */
+TEST(render_first_skips_a_silent_start) {
+    static int16_t want[BUFFER_FRAMES * 2], got[BUFFER_FRAMES * 2];
+    int fd[2], silent = 0;
+    voice_pool_init();
+    gen_seed(293);
+    gen_init();
+    effects_init();
+    ASSERT_EQ(pipe(fd), 0);
+    pid_t p = fork();
+    if (p == 0) {
+        while (render_chunk(want, BUFFER_FRAMES), !has_sound(want)) silent++;
+        _exit(write(fd[1], &silent, sizeof silent) != sizeof silent ||
+              write(fd[1], want, sizeof want) != sizeof want);
+    }
+    ASSERT_TRUE(p > 0);
+    ASSERT_EQ(read(fd[0], &silent, sizeof silent), sizeof silent);
+    ASSERT_EQ(read(fd[0], want, sizeof want), sizeof want);
+    waitpid(p, NULL, 0);
+    ASSERT_TRUE(silent > 100);
+    render_first(got, BUFFER_FRAMES);
+    ASSERT_TRUE(has_sound(got));
+    ASSERT_EQ(memcmp(got, want, sizeof want), 0);
+}
 
 TEST(render_chunk_produces_audio) {
     /* Render 1 second; expect at least some non-zero output. */

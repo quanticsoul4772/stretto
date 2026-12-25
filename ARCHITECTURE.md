@@ -624,13 +624,50 @@ Voice synthesis methods consumed by MIDI and the generative scheduler are docume
 
 ### Linux: `pa_stream` + threaded mainloop
 
-Uses the full PulseAudio API (`pa_threaded_mainloop` + `pa_context` + `pa_stream`) with `PA_STREAM_INTERPOLATE_TIMING | PA_STREAM_AUTO_TIMING_UPDATE` — the same architecture `paplay` uses. The main loop blocks on `pa_stream_writable_size` and wakes when the write callback fires. 300 ms target buffer (passed via `pa_buffer_attr.tlength`).
+Uses the full PulseAudio API (`pa_threaded_mainloop` + `pa_context` + `pa_stream`). The main loop waits until the server asks for sound, then reads the keys, renders one chunk of 1024 frames and sends it. Keys and MIDI notes that arrive during the wait are therefore in the very next chunk.
+
+**The queue** is what a key or note has to wait for. It starts at 64 ms (`pa_buffer_attr.tlength`) and doubles each time the server reports that it ran dry, up to 512 ms.
+- `PA_STREAM_ADJUST_LATENCY` makes that figure the whole delay. Without it the server adds a buffer of its own, up to 260 ms, and takes the sound in bursts of the same length.
+- Any request is answered with a whole chunk, although the server may have asked for less. Waiting until a chunk fits leaves part of the queue unused: on the null sink every queue from 43 to 300 ms then ran dry again and again.
+- A stop of more than 512 ms (Ctrl-Z, a sleeping computer) does not lengthen it: no queue would have been long enough.
+- 512 ms is about what the fixed 300 ms queue really came to, so the worst case is the old one.
+
+Measured 2026-12-25, from a key or note to the sound as PulseAudio reports it, display on a 240x60 terminal, 15 to 20 s each. "Late" is how long the loop can be held up without a gap. No run in this table had an underrun, also not with a busy process per processor (WSLg) or two (the others).
+
+| Queue | null sink: mean, max | late | ALSA loopback: mean, max | PipeWire null sink: mean, max | WSLg: mean, max |
+|---|---|---|---|---|---|
+| before (300 ms) | 437, 573 ms | not measured | 397, 420 ms | 344, 430 ms | about 1 s, 1.7 s |
+| 42 ms | 42, 52 ms | 30 ms | 215, 239 ms | 51, 85 ms | 328, 739 ms |
+| **64 ms** | 66, 84 ms | 40 ms | 229, 252 ms | 72, 106 ms | 189, 310 ms |
+| 85 ms | 65, 86 ms | 30 ms | 227, 249 ms | 72, 106 ms | 210, 387 ms |
+| 128 ms | 97, 128 ms | 40 ms | 227, 249 ms | 108, 195 ms | 280, 522 ms |
+| 300 ms | 225, 298 ms | not measured | 291, 313 ms | 195, 281 ms | not measured |
+
+- 64 ms was chosen because it survives the longest delays of the loop for nearly the shortest delay of the sound. 21 ms ran dry on WSLg with the computer busy.
+- The ALSA loopback device has a fixed buffer of 100 ms in the server, which the synth cannot shorten.
+- WSLg's own sink varies between 45 ms and most of a second, whatever is asked for. What its connection to Windows adds is not included.
+- Real sound cards on Linux were not measured.
+- With a terminal that reads 150 KB/s, one that reads nothing for 5 s, and the help overlay opened and closed: no underruns in ten runs of 60 s.
 
 WSL2 + WSLg note: WSLg's RDP-based audio pipe is unreliable for sustained playback (multiple open GitHub issues against `microsoft/wslg`). Render to WAV and play on Windows, or run `stretto.exe` directly on Windows.
 
 ### Windows: Win32 `waveOut`
 
-Four cycling buffers of 1024 frames each (~85 ms total latency). Opens via `waveOutOpen` with `CALLBACK_EVENT` so the main thread can wait on a single `HANDLE` for buffer completion — no callback function needed. After each `WHDR_DONE`, the freed buffer is filled by `render_chunk` and resubmitted via `waveOutWrite`. Links against `winmm.lib` only. Native validation: [`scripts/windows-smoke.md`](./scripts/windows-smoke.md) + `scripts/windows_smoke.py` (first systematic run 2026-07-11: waveOut playback, real-console ConPTY UI, keystrokes, resume line, NO_COLOR, and all winmm MIDI failure paths — all pass; Ctrl-C-as-keystroke remains a documented manual check, since pty layers cannot emulate keyboard Ctrl-C).
+Three cycling buffers of 1024 frames each (64 ms). Opens via `waveOutOpen` with `CALLBACK_EVENT` so the main thread can wait on a single `HANDLE` for buffer completion — no callback function needed. After each `WHDR_DONE`, the loop reads the keys, fills the freed buffer with `render_chunk` and resubmits it via `waveOutWrite`. Its thread runs at `THREAD_PRIORITY_HIGHEST`. Links against `winmm.lib` only. Native validation: [`scripts/windows-smoke.md`](./scripts/windows-smoke.md) + `scripts/windows_smoke.py` (first systematic run 2026-07-11: waveOut playback, real-console ConPTY UI, keystrokes, resume line, NO_COLOR, and all winmm MIDI failure paths — all pass; Ctrl-C-as-keystroke remains a documented manual check, since pty layers cannot emulate keyboard Ctrl-C).
+
+Measured 2026-12-25 with `waveOutGetPosition`, on the development computer unless noted. What the sound card adds after that is not included.
+
+| Buffers | from an event to its sound: mean, max | from a real key: median, max | late without a gap |
+|---|---|---|---|
+| 4, before | 70, 84 ms | 99, 120 ms | 45 ms |
+| 4, keys read before rendering | 70, 84 ms | 80, 100 ms | 45 ms |
+| **3** | 49, 64 ms | 58, 79 ms | 30 ms |
+| 2 | 27, 46 ms | 39, 57 ms | less than 16 ms |
+
+- A real key takes about 20 ms more, because the console thread looks for keys every 10 ms and the loop takes them once per buffer.
+- Two buffers are too few: a busy computer has held the loop up for 31 ms (`specs/006-phase-portrait/plan.md`, Draw time).
+- @WT@
+- With every processor of the development computer busy, 30 s each: without the higher priority three buffers had 1 to 4 gaps in each of four runs and four buffers 1 and 3 in two; with it, none in eight runs.
 
 ## Terminal UI
 
@@ -645,8 +682,8 @@ The phase portrait reduces each buffer to mono, `(L + R) >> 1`, through a one-po
 `ui_draw_portrait` builds the frame in a 112 KB static buffer and `ui_write_frame` sends it; `ui_build_frame` builds the same frame without sending it, for PTY-free unit tests. Without UTF-8 (Linux: the first non-empty of `LC_ALL`, `LC_CTYPE`, `LANG` does not name it; Windows: `SetConsoleOutputCP(CP_UTF8)` failed) a cell is one character of ` .:-=+*#@`, indexed by its lit dots. Windows raw mode saves the console output code page and sets stdout to binary mode, so the C library does not translate each frame; `ui_term_restore_mode` undoes both.
 
 **The sound never waits for the display.** Both backends draw from the audio loop, so a call that waits for the terminal would let the audio queue run dry.
-- **Linux**: raw mode makes stdin and stdout non-blocking. A frame gets one `write()`; if the terminal takes only part, the rest gets at most 8 ms in all, however little the terminal takes at a time, and is then dropped. The next frame starts again from the top. The help overlay and the clear that takes it away are never dropped, because nothing repaints them: `text_waiting` sends what fits on every pass of the audio loop, without waiting, and frames wait until all of it is out; quitting waits for it too, once the sound has ended. PulseAudio is asked for a 300 ms queue.
-- **Windows**: any console call, a key check included, waits while the window repaints or while text is selected, and only about 85 ms of audio is queued. So in raw mode a console thread (`con_main`) makes all of them: it writes frames and the help overlay, reads keys and reads the window size. The audio loop posts and collects under `con_lock`. A frame still waiting when the next one is built is replaced, so a slow window shows fewer frames, not older ones. `ui_term_restore_mode` ends the thread before it restores the console; a control handler calls it on Ctrl+Break or when the window closes, because `atexit` does not run then. Those run on another thread than `q`, and each ends the process afterwards, so the second caller waits on `restore_lock` until the first has finished; the holder waits only for the console thread, which never takes that lock.
+- **Linux**: raw mode makes stdin and stdout non-blocking. A frame gets one `write()`; if the terminal takes only part, the rest gets at most 8 ms in all, however little the terminal takes at a time, and is then dropped. The next frame starts again from the top. The help overlay and the clear that takes it away are never dropped, because nothing repaints them: `text_waiting` sends what fits on every pass of the audio loop, without waiting, and frames wait until all of it is out; quitting waits for it too, once the sound has ended. The queue starts at 64 ms, and the loop may be 40 ms late.
+- **Windows**: any console call, a key check included, waits while the window repaints or while text is selected, and only 64 ms of audio is queued. So in raw mode a console thread (`con_main`) makes all of them: it writes frames and the help overlay, reads keys and reads the window size. The audio loop posts and collects under `con_lock`. A frame still waiting when the next one is built is replaced, so a slow window shows fewer frames, not older ones. `ui_term_restore_mode` ends the thread before it restores the console; a control handler calls it on Ctrl+Break or when the window closes, because `atexit` does not run then. Those run on another thread than `q`, and each ends the process afterwards, so the second caller waits on `restore_lock` until the first has finished; the holder waits only for the console thread, which never takes that lock.
 - **Late frames**: the third argument of `ui_draw_portrait` says that the audio loop is behind (`audio_winmm.c`: the oldest queued buffer has already played). The frame is then built, so filter, zoom and trails move on, but not sent. `audio_pulse.c` passes 0.
 
 **Status panel (074).** Terminals with ≥ 20 rows get a five-line full-word panel (`ui_build_status_panel`): version/seed/bar/section/ms-per-bar/swing, scale/chord/tension/motif, filter words + cutoff/resonance/lfo, effects, and voices grouped by role band. Shorter terminals fall back to the compact single row (`ui_build_status_row`, now including `Sw:`). Rich layout uses 5 lines + a (th−6)-row portrait area, fallback 1 line + (th−2) — both th−1 total. Every status line passes through `clamp_line`, a single SGR-aware post-pass that counts only *visible* columns (each fused color literal carries ~5 invisible bytes) and cuts at the last space boundary at tw−1 — this also fixed the pre-074 row wrap below ~72 columns that scrolled the screen every frame. Both builders are exported for PTY-free unit tests (the `ui_strip_sgr` precedent). The help overlay (`?`) is built on demand into a 4 KB BSS buffer: one row per `PARAM_FLAGS` entry (live key, flag name, current value, range — names and ranges shared with the CLI parser via the table, which lives in ui.c so unit-test binaries that link ui.o without main.o resolve it), colorless by design so `ui_strip_sgr` remains the single NO_COLOR strip site.
@@ -660,9 +697,9 @@ The phase portrait reduces each buffer to mono, `(L + R) >> 1`, through a one-po
 | Target | Scope |
 |---|---|
 | `make test` | CLI contract (`tests/test_cli.sh`: help/version/usage errors, stdout render, preset flags, no-server UX, offline install.sh, man page) + bit-exact regression (render 16 s at `--seed 0` twice, byte-compare, sha256 against `golden/regression_16s.sha256`) + the Constitution↔Makefile bridge and amend regression suites + the size-budget-gate fixture suite (`tests/test_size_budget_gate.sh`). |
-| `make test-unit` | 287 unit tests across the `tests/unit/test_*.c` files (arena, effects, voice, gen, lsystem, midi, chord_progression, section, density, motif, mixer, wav, keys, resume, main, ui) using the hand-rolled framework in `tests/unit/test.h`. |
+| `make test-unit` | 297 unit tests across the `tests/unit/test_*.c` files (arena, effects, voice, gen, lsystem, midi, chord_progression, section, density, motif, mixer, wav, keys, resume, main, ui) using the hand-rolled framework in `tests/unit/test.h`. |
 | `make test-multiseed` | Renders 4 s at seeds 0 / 1 / 42 / 12345, asserts each is deterministic across runs, asserts all four produce distinct sha256s, asserts each render's peak / clip count / spectral centroid / zero-crossing rate land within sane bounds (RMS is reported but not gated, since the randomized INTRO palette varies loudness), then matches each hash against `golden/regression_multiseed.sha256.txt`. |
-| `make test-smoke` | Checks that the terminal is restored on exit, which needs no audio. Then, into a null sink of its own: plays `./synth --no-ui` for 2 s and ends it with SIGTERM (exit code and resume line), runs the PTY checks, and the MIDI checks of `tests/midi_live.py`, which compare the recorded sound with a render of the same seed: a Note On through the ALSA sequencer must be heard within 1 s, and unplugging virtual keyboards must not disturb the rest. What is missing (PulseAudio, sequencer, numpy) is skipped. CI runs it in a virtual machine with a sound-capable kernel (`tests/smoke_in_vm.sh`), where a skip is a failure. |
+| `make test-smoke` | Checks that the terminal is restored on exit, which needs no audio. Then, into a null sink of its own: plays `./synth --no-ui` for 2 s and ends it with SIGTERM (exit code and resume line), runs the PTY checks, and the checks of `tests/midi_live.py`: the first sound comes within 1 s, the queue starts short and grows when the synth is held up, and, compared with a render of the same seed, a key and a Note On through the ALSA sequencer must be heard within 150 ms, and unplugging virtual keyboards must not disturb the rest. What is missing (PulseAudio, sequencer, numpy) is skipped. CI runs it in a virtual machine with a sound-capable kernel (`tests/smoke_in_vm.sh`), where a skip is a failure. |
 | `tests/test_no_todo.sh` | Part of `make test`: no `TODO` or `FIXME` in the code. |
 | `make coverage` | Rebuilds instrumented (`-fprofile-arcs -ftest-coverage`), runs the regression + unit suites, prints per-file line coverage via `gcov`. |
 | `make test-asan` | ASan + UBSan over the unit suite + a 30 s render, in its own `build_san/` tree. UB is FATAL (`-fno-sanitize-recover`) so CI cannot green-light a report-and-continue; LSan is off (no malloc in the synth; alsa-lib's config cache is a known false positive). Runs as its own CI job. |
@@ -688,10 +725,10 @@ Line coverage, measured (CI run 30784977189; gcov for C modules, kcov for Zig �
 | `audio_midi.c` | 98.02% of 101 (gcov; 46 unit tests in `tests/unit/test_midi.c`) | ≥90% |
 | `ui.c` | 92.93% of 467 (gcov, local build of 2026-12-25; draw/write/degrade/signal paths fork-driven by `tests/unit/test_ui.c` — a signal-death child never flushes gcov counters, so the handler lines are carried by a retrieved-handler-on-SIGWINCH fork; the 33 uncovered lines are TTY-only termios bodies + `die_sys`) | ≥92% |
 | `keys.c` | 100% of 83 (gcov; fully driven by `test_keys`/`test_resume`) | ≥100% |
-| `audio_pulse.c`, `audio_midi_linux.c` | — | not measured (listed in `Makefile` `COV_SRCS_INTERACTIVE`); played live in CI by the smoke test, and `audio_midi_linux.c` has unit tests against a stand-in sequencer (`tests/unit/test_midi_linux.c`) |
-| `audio_midi_winmm.c` | — | not measured; unit tests on Linux against stand-ins for the `midiIn*` calls (`tests/unit/test_midi_winmm.c`) |
+| `audio_pulse.c`, `audio_midi_linux.c` | — | not measured (listed in `Makefile` `COV_SRCS_INTERACTIVE`); played live in CI by the smoke test, and both have unit tests against stand-ins (`tests/unit/test_audio_pulse.c`, `test_midi_linux.c`) |
+| `audio_midi_winmm.c`, `audio_winmm.c` | — | not measured; unit tests on Linux against stand-ins for the `midiIn*` and `waveOut*` calls (`tests/unit/test_midi_winmm.c`, `test_audio_winmm.c`) |
 
-Total: 287 unit tests in 18 files (the MIDI suite covers: US1 scale-degree + octave clamp + velocity + voice-stealing + no-midi byte-identity, US2 CC dispatcher + multi-CC additive composition + reserved-CC no-op slots + sustain pedal + All Notes Off, US3 channel filter + enumeration + wildcard sentinel, plus the malformed-channel guard and the deterministic 50k-event fuzz).
+Total: 297 unit tests in 20 files (the MIDI suite covers: US1 scale-degree + octave clamp + velocity + voice-stealing + no-midi byte-identity, US2 CC dispatcher + multi-CC additive composition + reserved-CC no-op slots + sustain pedal + All Notes Off, US3 channel filter + enumeration + wildcard sentinel, plus the malformed-channel guard and the deterministic 50k-event fuzz).
 
 The coverage build (`make coverage`) writes every artifact (instrumented `.o`, `.gcno`, `.gcda`, `synth_cov`, `.cov` test binaries) into `build_cov/` so it does not clobber the normal build. `make coverage` and `make test-unit` can be alternated freely without `make clean`. CI's "Coverage gates" step parses the per-file numbers and fails if any drop below the gate.
 
@@ -741,7 +778,7 @@ ci.yml defines two jobs. The `sanitizers` job (066) is a single `make test-asan`
 | 6 | Bridge regression test (Constitution↔Makefile) | `bash tests/test_spec_budget_check.sh` — 5 scenarios / 9 sub-checks. Pre-flight for the Binary size budget gate (step 16). |
 | 7 | Amend helper regression test (Constitution↔Makefile) | `bash tests/test_spec_budget_amend.sh` — 6 scenarios / 21 sub-checks |
 | 8 | Size budget gate regression test | `bash tests/test_size_budget_gate.sh` — synthetic binary-sizes.txt fixtures over every gate path incl. the page-cliff ADVISORY (066) |
-| 9 | Unit tests | `make test-unit` (287 tests) |
+| 9 | Unit tests | `make test-unit` (297 tests) |
 | 10 | Multi-seed integration test | `make test-multiseed` |
 | 11 | Live-mode smoke test (without PA: only the restore check) | `make test-smoke` |
 | 12 | Cross-compile Windows .exe | `make win` |

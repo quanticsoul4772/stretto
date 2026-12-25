@@ -10,4 +10,8 @@
    saturation. Caller-owned buffer. */
 void render_chunk(int16_t *out, uint32_t frames);
 
+/* The first buffer of live playback: some seeds begin with up to four
+   seconds of silence, which this leaves out. */
+void render_first(int16_t *out, uint32_t frames);
+
 #endif

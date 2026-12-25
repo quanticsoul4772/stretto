@@ -10,11 +10,13 @@
 # a null sink of its own, so that nothing is heard:
 #   1. ./synth --no-ui runs, and SIGTERM prints the resume line
 #   2. the terminal survives SIGTERM, q and Ctrl-Z
-#   3. MIDI (tests/midi_live.py): a Note On sent through the ALSA
-#      sequencer is heard within 1 s, and unplugging keyboards
+#   3. the first sound comes within 1 s, and the queue grows when it
+#      runs dry (tests/midi_live.py sound)
+#   4. MIDI (tests/midi_live.py midi): a Note On sent through the ALSA
+#      sequencer is heard within 150 ms, and unplugging keyboards
 #
-# 1 and 2 need a PulseAudio server; 3 also needs the sequencer with the
-# "Midi Through" port (kernel module snd-seq-dummy) and python3-numpy.
+# 1 to 3 need a PulseAudio server, 3 and 4 python3-numpy, and 4 also the
+# sequencer with the "Midi Through" port (kernel module snd-seq-dummy).
 # What is missing is skipped - except with STRETTO_REQUIRE_LIVE=1, which
 # CI sets: there a skip is a failure.
 
@@ -476,6 +478,14 @@ PYEOF
           "$ST"/q_check.sh "$ST"/q_stderr "$ST"/tstp_pty.py
 fi
 
+# ----- First sound and queue (specs/001 SC-001, SC-007) -----
+if python3 -c 'import numpy' 2>/dev/null; then
+    echo "=== first sound and queue ==="
+    timeout -k 5 120 python3 tests/midi_live.py sound
+else
+    skip "python3-numpy unavailable; first sound and queue not checked"
+fi
+
 # ----- MIDI (specs/003-midi-input FR-052, SC-006, FR-034) -----
 # 3584 is 14 << 8: the kernel gives "Midi Through" client 14, port 0.
 modprobe snd-seq-dummy 2>/dev/null || true      # works for root only
@@ -485,5 +495,5 @@ elif ! ./synth --midi-list-devices 2>/dev/null | grep -q '^3584 Midi Through'; t
     skip "no ALSA sequencer with snd-seq-dummy; MIDI checks skipped"
 else
     echo "=== MIDI through the ALSA sequencer ==="
-    timeout -k 5 300 python3 tests/midi_live.py
+    timeout -k 5 300 python3 tests/midi_live.py midi
 fi
