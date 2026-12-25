@@ -1,5 +1,9 @@
 # Changelog
 
+## Recent: CI actions on Node.js 24 (127)
+
+GitHub is retiring Node.js 20 for actions. checkout moves to v7, upload-artifact to v7, download-artifact to v8, cache to v6 and setup-python to v7. An artifact whose checksum does not match now fails the run. setup-zig stays on v2: it has no version for Node.js 24 yet, and GitHub runs it on 24 anyway. The pinned sound-ci-helpers commit does not use Node.js.
+
 ## Recent: phase portrait display (123)
 
 The live oscilloscope is replaced by a phase portrait of the audio.

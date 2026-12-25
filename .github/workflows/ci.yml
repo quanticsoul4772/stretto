@@ -1,8 +1,8 @@
 # CI step numbering: GitHub Actions auto-prepends `Set up job` to every
 # job, so UI step numbers are 1-indexed from the auto-added step. The
-# explicit `actions/checkout@v4` step is step #2 in the UI (not #1).
+# explicit `actions/checkout@v7` step is step #2 in the UI (not #1).
 # Use UI numbers in PR bodies / commit messages; the YAML order is
-# 0-indexed from `actions/checkout@v4` and internal to this file.
+# 0-indexed from `actions/checkout@v7` and internal to this file.
 name: CI
 
 on:
@@ -36,7 +36,7 @@ jobs:
     # the whole job finishes in ~2-4 minutes.
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Install build deps
@@ -68,7 +68,7 @@ jobs:
     # exact image CI gates the goldens on. Bump both files together.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Full history + tags so `git describe` (version.h / --version)
           # yields a resolvable "1.2.0-final-N-g<hash>" instead of the
@@ -109,7 +109,7 @@ jobs:
       # PR.
       - name: Cache kcov
         id: kcov-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/bin/kcov
           key: kcov-3cbc82c-ubuntu-24.04
@@ -211,7 +211,7 @@ jobs:
           make size | tee binary-sizes.txt
 
       - name: Upload binary sizes artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: binary-sizes
           path: binary-sizes.txt
@@ -343,13 +343,13 @@ jobs:
           exit $fail
 
       - name: Upload Windows binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: stretto-windows
           path: stretto.packed.exe
 
       - name: Upload coverage log
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-log
           path: coverage.log
