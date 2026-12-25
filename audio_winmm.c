@@ -93,7 +93,8 @@ void audio_play(void) {
         next = (next + 1) % WAVE_BUFFERS;
 
         if (!ui_get_no_ui() && !ui_help_visible()) {
-            ui_draw_oscilloscope(wave_bufs[next], BUFFER_FRAMES);
+            ui_draw_portrait(wave_bufs[next], BUFFER_FRAMES,
+                             (wave_hdrs[next].dwFlags & WHDR_DONE) != 0);
         }
 
         char ch;

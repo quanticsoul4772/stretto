@@ -275,8 +275,8 @@ jobs:
           # (print-loop body vs zero-device notice; exactly one is
           # unreachable per environment). Driven by the 080 fork
           # harness over stretto_main (main_testable.gcno).
-          # ui.c gates at its fork-reachable ceiling (081): 92.88%
-          # identical on CI and local. The ~26 uncovered lines are
+          # ui.c gates just under its fork-reachable ceiling (081).
+          # The uncovered lines are almost all
           # the TTY-only termios bodies (raw-mode entry, restore/
           # replay) + die_sys - reaching them needs a real PTY
           # (posix_openpt could add ~5% but couples the gate to

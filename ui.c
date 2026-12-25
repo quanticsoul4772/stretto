@@ -13,6 +13,8 @@
 
 #ifndef _WIN32
 #include <unistd.h>
+#include <poll.h>
+#include <time.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #define TIOCGWINSZ_VAL 0x5413
@@ -20,6 +22,7 @@ static struct termios saved_termios;
 static struct termios raw_termios;   /* the raw state we applied; replayed
                                         by the SIGTSTP handler's resume path */
 static int saved_fcntl_flags = 0;
+static int saved_out_flags = 0;      /* stdout, if opened separately */
 static int termios_saved = 0;
 #else
 #include <windows.h>
@@ -30,7 +33,9 @@ static DWORD g_old_in_mode  = 0;
 static DWORD g_old_out_mode = 0;
 static HANDLE g_hin  = NULL;
 static HANDLE g_hout = NULL;
-static int win_term_saved = 0;
+static LONG win_term_saved = 0;
+static UINT g_old_cp = 0;
+static int win_utf8 = 0;
 #endif
 
 static int help_visible = 0;
@@ -72,23 +77,44 @@ const ParamFlag PARAM_FLAGS[UI_PARAM_COUNT] = {
     /* [UI_PARAM_SWING]          */ { "--swing",         gen_set_swing,              0,    100,   0 },
 };
 
+/* no-color.org: a NO_COLOR environment variable that is present AND
+   non-empty disables default color output. Cached once - the spec is
+   about launch environment, not live toggling. */
+static int no_color_enabled(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *v = getenv("NO_COLOR");
+        cached = (v != NULL && v[0] != '\0');
+    }
+    return cached;
+}
+
 /* --- help overlay (v2, 074) + clear --- */
+
+static void term_text(const char *buf, int len);
 
 void ui_show_help(void) {
     if (no_ui_flag) return;
     /* Built on demand into BSS (zero file bytes; the old static
        HELP_TEXT rodata card is gone). Written once per ? toggle, so
        values are live as of that keypress; the MIDI drain keeps
-       running while help is up (only scope DRAWING pauses), so a
+       running while help is up (only portrait DRAWING pauses), so a
        CC-changed value goes stale until the next open - accepted. */
     static char hb[4096];
-    int n = ui_build_help_overlay(hb);
-    (void)!write(1, hb, (size_t)n);
+    int n = 0;
+    /* The overlay has no colour of its own, and a dropped frame can
+       have left one set. */
+    if (!no_color_enabled()) {
+        memcpy(hb, "\x1b[0m", 4);
+        n = 4;
+    }
+    n += ui_build_help_overlay(hb + n);
+    term_text(hb, n);
 }
 
 void ui_clear_screen(void) {
     if (no_ui_flag) return;
-    (void)!write(1, "\x1b[H\x1b[2J", 7);
+    term_text("\x1b[H\x1b[2J", 7);
 }
 
 int  ui_help_visible(void)            { return help_visible; }
@@ -163,6 +189,12 @@ const char *ui_get_resume_line(void) {
     return resume_buf[__atomic_load_n(&resume_idx, __ATOMIC_ACQUIRE)];
 }
 
+/* Colour reset, show cursor. A dropped frame can leave a colour set.
+   With NO_COLOR the 4-byte reset is skipped; raw mode decides, because
+   getenv is not async-signal-safe. */
+static const char RESTORE_SEQ[] = "\x1b[0m\x1b[?25h\n";
+static int restore_skip = 0;
+
 /* --- platform-specific terminal primitives --- */
 
 #ifndef _WIN32
@@ -176,13 +208,19 @@ int ui_term_get_size(unsigned int *w, unsigned int *h) {
 }
 
 int ui_term_read_key(char *out) {
+    /* Without raw mode this read would wait for a whole line, and the
+       sound would wait with it. */
+    if (no_ui_flag) return 0;
     return (read(0, out, 1) == 1) ? 1 : 0;
 }
 
+static void term_text(const char *buf, int len) {
+    ui_write_frame(buf, len);
+}
+
 /* One exit path for the four raw-mode syscall failures: each inline
-   fprintf+exit pair costs ~30 B of call setup, and this file sits a
-   few dozen bytes under a 4 KB text-segment page cliff (Principle I:
-   crossing it costs the full page). */
+   fprintf+exit pair costs ~30 B of call setup, and code that crosses
+   a 4 KB text-segment page costs the full page (Principle I). */
 static void die_sys(const char *what) {
     fprintf(stderr, "%s: %s\n", what, strerror(errno));
     exit(1);
@@ -190,7 +228,7 @@ static void die_sys(const char *what) {
 
 void ui_term_raw_mode(void) {
     /* Not a TTY on either end (stdin redirected: no keys to read;
-       stdout redirected: the oscilloscope escapes would be garbage in
+       stdout redirected: the portrait escapes would be garbage in
        a file) -> degrade to headless --no-ui mode instead of dying.
        Exact parity with the Windows path below, where GetConsoleMode
        failure flips no_ui_flag. The old code exit(1)'d on the ENOTTY
@@ -203,13 +241,16 @@ void ui_term_raw_mode(void) {
     }
     if (tcgetattr(0, &saved_termios) < 0) die_sys("tcgetattr");
     int flags = fcntl(0, F_GETFL, 0);
-    if (flags < 0) die_sys("fcntl");
+    int out_flags = fcntl(1, F_GETFL, 0);
+    if (flags < 0 || out_flags < 0) die_sys("fcntl");
     /* Record BOTH saved states before flipping termios_saved: the
        signal handler restores termios AND fcntl flags whenever
        termios_saved is set, so setting it before saved_fcntl_flags
        was recorded let a signal in that window stomp stdin's flags
        with the BSS zero. Only then mutate the terminal. */
+    restore_skip = no_color_enabled() ? 4 : 0;
     saved_fcntl_flags = flags;
+    saved_out_flags = out_flags;
     termios_saved = 1;
     struct termios raw = saved_termios;
     raw.c_lflag &= ~(ICANON | ECHO);
@@ -217,7 +258,8 @@ void ui_term_raw_mode(void) {
     raw.c_cc[VTIME] = 0;
     raw_termios = raw;   /* keep a copy for the SIGTSTP resume replay */
     if (tcsetattr(0, TCSANOW, &raw) < 0) die_sys("tcsetattr");
-    if (fcntl(0, F_SETFL, flags | O_NONBLOCK) < 0) die_sys("fcntl");
+    if (fcntl(0, F_SETFL, flags | O_NONBLOCK) < 0 ||
+        fcntl(1, F_SETFL, out_flags | O_NONBLOCK) < 0) die_sys("fcntl");
 }
 
 static void sig_term_restore(void);
@@ -245,7 +287,9 @@ static void sig_term_restore(void) {
     if (termios_saved) {
         tcsetattr(0, TCSANOW, &saved_termios);
         fcntl(0, F_SETFL, saved_fcntl_flags);
-        (void)!write(1, "\x1b[?25h\n", 7);
+        fcntl(1, F_SETFL, saved_out_flags);
+        (void)!write(1, RESTORE_SEQ + restore_skip,
+                     sizeof RESTORE_SEQ - 1 - (size_t)restore_skip);
     }
 }
 
@@ -294,6 +338,7 @@ static void sig_suspend_and_resume(int sig) {
     if (termios_saved) {
         tcsetattr(0, TCSANOW, &raw_termios);
         fcntl(0, F_SETFL, saved_fcntl_flags | O_NONBLOCK);
+        fcntl(1, F_SETFL, saved_out_flags | O_NONBLOCK);
     }
     /* No redraw needed: the UI loop repaints every frame. The kernel
        re-blocks SIGTSTP on handler return per the entry mask. */
@@ -311,9 +356,22 @@ void ui_install_signal_handlers(void) {
     signal(SIGTSTP, sig_suspend_and_resume);
 }
 
+/* Braille needs a UTF-8 terminal: the first non-empty locale variable
+   decides, in the order setlocale() reads them. */
+static int term_utf8(void) {
+    static const char *const names[3] = { "LC_ALL", "LC_CTYPE", "LANG" };
+    for (int i = 0; i < 3; i++) {
+        const char *v = getenv(names[i]);
+        if (v && v[0])
+            return strstr(v, "UTF-8") || strstr(v, "utf-8") ||
+                   strstr(v, "UTF8") || strstr(v, "utf8");
+    }
+    return 0;
+}
+
 #else  /* _WIN32 */
 
-int ui_term_get_size(unsigned int *w, unsigned int *h) {
+static int con_get_size(unsigned int *w, unsigned int *h) {
     CONSOLE_SCREEN_BUFFER_INFO csbi;
     if (!GetConsoleScreenBufferInfo(g_hout ? g_hout : GetStdHandle(STD_OUTPUT_HANDLE), &csbi))
         return 0;
@@ -324,7 +382,7 @@ int ui_term_get_size(unsigned int *w, unsigned int *h) {
     return 1;
 }
 
-int ui_term_read_key(char *out) {
+static int con_read_key(char *out) {
     if (_kbhit()) {
         int ch = _getch();
         if (ch == 0 || ch == 0xE0) {
@@ -345,6 +403,110 @@ int ui_term_read_key(char *out) {
     return 0;
 }
 
+static void con_write(const char *buf, int len) {
+    while (len > 0) {
+        int w = write(1, buf, (unsigned)len);
+        if (w <= 0) return;
+        buf += w;
+        len -= w;
+    }
+}
+
+/* The console thread. Any console call, a key check included, waits
+   while the window repaints or the user selects text, and that can
+   outlast the ~85 ms of queued audio. So in raw mode only this thread
+   touches the console; the audio loop posts to it and never waits.
+   con_lock guards everything below and is never held during a console
+   call. */
+static CRITICAL_SECTION con_lock;
+static HANDLE con_thread = NULL;
+static HANDLE con_wake   = NULL;
+static int con_stop = 0;
+static const char *con_frame = NULL;    /* waiting to be written */
+static int con_frame_len = 0;
+static const char *con_sending = NULL;  /* being written */
+static char con_text[4096];             /* help or clear, not yet written */
+static int con_text_len = 0;
+static char con_keys[16];
+static unsigned con_nkeys = 0;
+static unsigned int con_w = 80, con_h = 24;
+
+static DWORD WINAPI con_main(LPVOID arg) {
+    static char text[sizeof con_text];
+    (void)arg;
+    for (;;) {
+        WaitForSingleObject(con_wake, 10);      /* or poll the keys */
+        unsigned int w = 80, h = 24;
+        int sized = con_get_size(&w, &h), got = 0;
+        char keys[4];
+        while (got < 4 && con_read_key(&keys[got])) got++;
+
+        EnterCriticalSection(&con_lock);
+        int stop = con_stop;
+        if (sized) { con_w = w; con_h = h; }
+        for (int i = 0; i < got && con_nkeys < sizeof con_keys; i++)
+            con_keys[con_nkeys++] = keys[i];
+        int n = con_text_len;
+        memcpy(text, con_text, (size_t)n);
+        con_text_len = 0;
+        const char *frame = con_frame;
+        int frame_len = con_frame_len;
+        con_sending = frame;
+        con_frame = NULL;
+        LeaveCriticalSection(&con_lock);
+        if (stop) return 0;
+
+        /* Text first: posting it drops any older waiting frame. */
+        con_write(text, n);
+        if (frame) {
+            con_write(frame, frame_len);
+            EnterCriticalSection(&con_lock);
+            con_sending = NULL;
+            LeaveCriticalSection(&con_lock);
+        }
+    }
+}
+
+int ui_term_get_size(unsigned int *w, unsigned int *h) {
+    if (!con_thread) return con_get_size(w, h);
+    EnterCriticalSection(&con_lock);
+    *w = con_w;
+    *h = con_h;
+    LeaveCriticalSection(&con_lock);
+    return 1;
+}
+
+int ui_term_read_key(char *out) {
+    if (!con_thread) return con_read_key(out);
+    int got = 0;
+    EnterCriticalSection(&con_lock);
+    if (con_nkeys > 0) {
+        *out = con_keys[0];
+        memmove(con_keys, con_keys + 1, --con_nkeys);
+        got = 1;
+    }
+    LeaveCriticalSection(&con_lock);
+    return got;
+}
+
+static void term_text(const char *buf, int len) {
+    if (!con_thread) { con_write(buf, len); return; }
+    EnterCriticalSection(&con_lock);
+    con_frame = NULL;
+    memcpy(con_text, buf, (size_t)len);
+    con_text_len = len;
+    LeaveCriticalSection(&con_lock);
+    SetEvent(con_wake);
+}
+
+/* Ctrl+Break and closing the window end the process without atexit.
+   (Ctrl-C is a key in raw mode.) */
+static BOOL WINAPI con_ctrl(DWORD type) {
+    (void)type;
+    ui_term_restore_mode();
+    return FALSE;                   /* go on to the default: exit */
+}
+
 void ui_term_raw_mode(void) {
     g_hin  = GetStdHandle(STD_INPUT_HANDLE);
     g_hout = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -357,29 +519,61 @@ void ui_term_raw_mode(void) {
         no_ui_flag = 1;
         return;
     }
+    restore_skip = no_color_enabled() ? 4 : 0;
     win_term_saved = 1;
+    /* Code page 65001 for the braille; restore mode puts the old one
+       back. */
+    g_old_cp = GetConsoleOutputCP();
+    win_utf8 = SetConsoleOutputCP(CP_UTF8) != 0;
     DWORD newin  = g_old_in_mode & ~(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT
                                    | ENABLE_PROCESSED_INPUT);
     DWORD newout = g_old_out_mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
     SetConsoleMode(g_hin, newin);
     SetConsoleMode(g_hout, newout);
+    /* Live output writes its own \r\n; in text mode the slowest 1% of
+       frames took about twice as long to reach the classic console. */
+    _setmode(1, _O_BINARY);
+
+    (void)con_get_size(&con_w, &con_h);
+    InitializeCriticalSection(&con_lock);
+    con_wake = CreateEvent(NULL, FALSE, FALSE, NULL);
+    if (con_wake) con_thread = CreateThread(NULL, 0, con_main, NULL, 0, NULL);
+    if (!con_thread) {
+        ui_term_restore_mode();
+        fprintf(stderr, "stretto: cannot start the console thread\n");
+        exit(1);
+    }
+    SetConsoleCtrlHandler(con_ctrl, TRUE);
 }
 
 void ui_term_restore_mode(void) {
-    if (win_term_saved) {
-        (void)!write(1, "\x1b[?25h\n", 7);
+    /* Once only: Ctrl+Break restores from its own thread. */
+    if (InterlockedExchange(&win_term_saved, 0)) {
+        if (con_thread) {
+            /* The handle stays set: anything still posted goes nowhere. */
+            EnterCriticalSection(&con_lock);
+            con_stop = 1;
+            LeaveCriticalSection(&con_lock);
+            SetEvent(con_wake);
+            WaitForSingleObject(con_thread, INFINITE);
+        }
+        _setmode(1, _O_TEXT);
+        (void)!write(1, RESTORE_SEQ + restore_skip,
+                     sizeof RESTORE_SEQ - 1 - (size_t)restore_skip);
         SetConsoleMode(g_hin, g_old_in_mode);
         SetConsoleMode(g_hout, g_old_out_mode);
-        win_term_saved = 0;
+        if (win_utf8) SetConsoleOutputCP(g_old_cp);
     }
 }
 
+static int term_utf8(void) { return win_utf8; }
+
 #endif
 
-/* --- oscilloscope + status row --- */
+/* --- status row + phase portrait --- */
 
 /* ANSI 16-color escapes; cheap 5 bytes each. Shared between the
-   status row builder and the oscilloscope grid renderer. */
+   status row and panel builders. */
 #define COL_RESET  "\x1b[0m"
 #define COL_DIM    "\x1b[90m"
 #define COL_BLUE   "\x1b[34m"
@@ -461,7 +655,7 @@ static void append_voice_dots(char *buf, int *p, uint32_t mask,
    by name (M, S, V, G, R, D, deg, act, chord, Cr, Sec, Td, Mo, F, N,
    L, T, Lm, Sw). Emitted unclamped; the caller's clamp_line pass
    cuts to the terminal width - pre-074 the row wrapped below ~72
-   columns, scrolling the scope every frame. */
+   columns, scrolling the screen every frame. */
 static void build_status_row(char *buf, int *p) {
     uint32_t voice_mask = voice_pool_active_mask();
 
@@ -535,8 +729,8 @@ int ui_build_status_row(char *buf, unsigned tw) {
 /* --- rich status panel (074) ------------------------------------
    Five full-word lines on terminals with PANEL_MIN_ROWS or more
    rows; the single row above is the small-terminal fallback. Rich
-   layout: 5 lines + (th-6)-row scope; fallback: 1 line + (th-2)-row
-   scope - both total th-1, so screen usage is unchanged. */
+   layout: 5 lines + (th-6) portrait rows; fallback: 1 line + (th-2)
+   rows - both total th-1, so screen usage is unchanged. */
 #define PANEL_MIN_ROWS 20
 
 static void panel_line1(char *buf, int *p) {
@@ -710,58 +904,105 @@ int ui_build_help_overlay(char *buf) {
     return p;
 }
 
-/* Render the oscilloscope grid into buf using `frames` of stereo
-   samples from `signal`. `w` columns x `h` rows; per-cell intensity
-   mapped to a 7-level heat-map palette, RLE-emitted so the color
-   escape only appears when the cell intensity changes. Bails before
-   overrunning `cap` bytes of buf. */
-static void build_oscilloscope_grid(char *buf, int *p, int cap,
-                                    int16_t *signal, uint32_t frames,
-                                    uint32_t w, uint32_t h) {
-    static const char *level_colors[7] = {
-        COL_DIM, COL_BLUE, COL_CYAN, COL_GREEN, COL_YELLOW, COL_MAG, COL_RED,
-    };
-    static const char level_chars[7] = { ' ', '.', '-', '+', '*', '#', '@' };
+/* --- phase portrait ------------------------------------------- */
 
-    int last_lvl = -1;
-    for (uint32_t r = 0; r < h; r++) {
-        buf[(*p)++] = 0x1b; buf[(*p)++] = '['; buf[(*p)++] = '2'; buf[(*p)++] = 'K';
-        int32_t thresh = 8000 - (int32_t)((r * 16000u) / h);
-        for (uint32_t c = 0; c < w; c++) {
-            int16_t samp = signal[2 * ((c * frames) / w)];
-            int32_t a = samp < 0 ? -samp : samp;
-            int lvl;
-            if (!(a > thresh))      lvl = 0;
-            else if (a > 7000)      lvl = 6;
-            else if (a > 5000)      lvl = 5;
-            else if (a > 3500)      lvl = 4;
-            else if (a > 2500)      lvl = 3;
-            else if (a > 1500)      lvl = 2;
-            else                    lvl = 1;
-            if (lvl != last_lvl) {
-                append_str(buf, p, level_colors[lvl]);
-                last_lvl = lvl;
-            }
-            buf[(*p)++] = level_chars[lvl];
-        }
-        if (r < h - 1) { buf[(*p)++] = '\r'; buf[(*p)++] = '\n'; }
-        /* Worst case alternating colors ~800 bytes per row; bail
-           before overrunning the buffer. */
-        if (*p > cap - 1024) break;
-    }
-    append_str(buf, p, COL_RESET);
+/* The vertical axis is the signal this many samples earlier. */
+#define PORTRAIT_DELAY 220
+/* Largest square: 120 columns of braille, 2 dots across each. */
+#define PORTRAIT_DOTS  240
+/* The zoom peak never falls below this, so silence cannot divide by
+   zero. */
+#define PORTRAIT_FLOOR 64
+
+static int32_t sig_acc;                 /* one-pole low-pass state */
+static int16_t sig_hist[PORTRAIT_DELAY + BUFFER_FRAMES];
+static int32_t sig_peak;
+static uint8_t dot_level[PORTRAIT_DOTS][PORTRAIT_DOTS];
+static uint32_t dot_side;
+
+/* Value in -peak..peak (clamped) to a dot index in 0..side-1. */
+static uint32_t dot_pos(int32_t v, uint32_t side) {
+    if (v > sig_peak) v = sig_peak;
+    if (v < -sig_peak) v = -sig_peak;
+    return (uint32_t)(v + sig_peak) * (side - 1u) / (uint32_t)(2 * sig_peak);
 }
 
-/* no-color.org: a NO_COLOR environment variable that is present AND
-   non-empty disables default color output. Cached once - the spec is
-   about launch environment, not live toggling. */
-static int no_color_enabled(void) {
-    static int cached = -1;
-    if (cached < 0) {
-        const char *v = getenv("NO_COLOR");
-        cached = (v != NULL && v[0] != '\0');
+/* Filter one buffer, update the zoom, fade the old dots and plot the
+   new ones on a side x side square. */
+static void portrait_update(const int16_t *signal, uint32_t frames,
+                            uint32_t side) {
+    if (frames > BUFFER_FRAMES) frames = BUFFER_FRAMES;
+    int16_t *now = sig_hist + PORTRAIT_DELAY;
+    int32_t top = PORTRAIT_FLOOR;
+    for (uint32_t i = 0; i < frames; i++) {
+        int32_t mono = (signal[2 * i] + signal[2 * i + 1]) >> 1;
+        sig_acc += mono - (sig_acc >> 6);
+        int32_t x = sig_acc >> 6;
+        now[i] = (int16_t)x;
+        if (x < 0) x = -x;
+        if (x > top) top = x;
     }
-    return cached;
+    int32_t decayed = (sig_peak * 251) >> 8;
+    sig_peak = top > decayed ? top : decayed;
+
+    /* A resize moves every position, so old dots are dropped. */
+    if (side != dot_side) {
+        memset(dot_level, 0, sizeof dot_level);
+        dot_side = side;
+    }
+    uint8_t *d = &dot_level[0][0];
+    for (uint32_t i = 0; i < PORTRAIT_DOTS * PORTRAIT_DOTS; i++) {
+        uint32_t v = (d[i] * 205u) >> 8;
+        d[i] = (uint8_t)(v >= 64u ? v : 0u);     /* gone below 25% */
+    }
+    for (uint32_t i = 0; i < frames; i++)
+        dot_level[side - 1u - dot_pos(sig_hist[i], side)]
+                 [dot_pos(now[i], side)] = 255;
+    memmove(sig_hist, sig_hist + frames, PORTRAIT_DELAY * sizeof sig_hist[0]);
+}
+
+/* Write the square centred in cols x rows cells. A cell is 2x4 dots
+   and takes the grey of its brightest one. */
+static void portrait_emit(char *buf, int *p, uint32_t side,
+                          uint32_t cols, uint32_t rows, int utf8) {
+    static const uint8_t bits[4][2] = {
+        { 0x01, 0x08 }, { 0x02, 0x10 }, { 0x04, 0x20 }, { 0x40, 0x80 },
+    };
+    uint32_t wide = (side + 1u) / 2u, tall = (side + 3u) / 4u;
+    uint32_t left = (cols - wide) / 2u, top = (rows - tall) / 2u;
+    uint32_t grey = 0;
+    for (uint32_t r = 0; r < top + tall; r++) {
+        if (r) append_str(buf, p, "\r\n");
+        append_str(buf, p, "\x1b[2K");
+        if (r < top) continue;
+        for (uint32_t c = 0; c < left; c++) buf[(*p)++] = ' ';
+        for (uint32_t c = 0; c < wide; c++) {
+            uint32_t mask = 0, lit = 0, max = 0;
+            for (uint32_t i = 0; i < 8; i++) {
+                uint32_t v = dot_level[(r - top) * 4 + i / 2][c * 2 + i % 2];
+                if (!v) continue;
+                mask |= bits[i / 2][i % 2];
+                lit++;
+                if (v > max) max = v;
+            }
+            if (!mask) { buf[(*p)++] = ' '; continue; }
+            /* 232..255 is the 256-colour grey ramp. */
+            uint32_t g = 232u + max * 23u / 255u;
+            if (g != grey) {
+                append_str(buf, p, "\x1b[38;5;");
+                append_num(buf, p, g);
+                buf[(*p)++] = 'm';
+                grey = g;
+            }
+            if (utf8) {                 /* U+2800 + mask */
+                buf[(*p)++] = (char)0xE2;
+                buf[(*p)++] = (char)(0xA0 | (mask >> 6));
+                buf[(*p)++] = (char)(0x80 | (mask & 0x3F));
+            } else {
+                buf[(*p)++] = " .:-=+*#@"[lit];
+            }
+        }
+    }
 }
 
 /* Strip SGR (color) escape sequences - ESC [ ... m - from buf in
@@ -789,41 +1030,109 @@ int ui_strip_sgr(char *buf, int len) {
     return w;
 }
 
-void ui_draw_oscilloscope(int16_t *buf, uint32_t frames) {
-    unsigned int tw = 80, th = 24;
-    ui_term_get_size(&tw, &th);
-
-    uint32_t w = tw > 120u ? 120u : tw;
-    /* Rich panel on tall terminals: 5 lines + (th-6)-row scope;
-       fallback: 1 row + (th-2)-row scope. Both leave one spare row. */
+int ui_build_frame(char *out, const int16_t *signal, uint32_t frames,
+                   unsigned tw, unsigned th, int utf8) {
+    /* Rich panel on tall terminals: 5 lines + (th-6) portrait rows;
+       fallback: 1 row + (th-2) rows. Both leave one spare row. th <= 2
+       means the terminal GENUINELY reported 1-2 rows (ioctl failure
+       keeps the 80x24 defaults) - draw 1 row (082). */
     int rich = th >= PANEL_MIN_ROWS;
-    /* th <= 2 means the terminal GENUINELY reported 1-2 rows (ioctl
-       failure keeps the 80x24 defaults) - draw a 1-row scope, not
-       the old 22 (which forced ~21 scrolls per frame in a squeezed
-       pane; 082). */
-    uint32_t h = rich ? (uint32_t)(th - 6u)
-                      : (th > 2u ? (uint32_t)(th - 2u) : 1u);
-    if (w > frames) w = frames;
+    uint32_t cols = tw > 120u ? 120u : tw;
+    uint32_t rows = rich ? th - 6u : (th > 2u ? th - 2u : 1u);
+    if (rows > 256u) rows = 256u;
+    /* Largest square of dots that fits; at most PORTRAIT_DOTS. */
+    uint32_t side = 2u * cols < 4u * rows ? 2u * cols : 4u * rows;
+    portrait_update(signal, frames, side);
 
-    /* 24 KB comfortable headroom for worst-case colored output:
-       24 rows * ~720 bytes/row + status panel + escapes ~= 18 KB. */
-    static char out[24576];
     int p = 0;
     /* Cursor home, hide cursor. (Erase-line leads every status line
        inside the builders.) */
-    out[p++] = 0x1b; out[p++] = '['; out[p++] = 'H';
-    out[p++] = 0x1b; out[p++] = '['; out[p++] = '?'; out[p++] = '2'; out[p++] = '5'; out[p++] = 'l';
-
+    append_str(out, &p, "\x1b[H\x1b[?25l");
     p += rich ? ui_build_status_panel(out + p, tw)
               : ui_build_status_row(out + p, tw);
-    build_oscilloscope_grid(out, &p, (int)sizeof(out), buf, frames, w, h);
-    /* Erase from cursor to end of screen: if the grid bailed at its
-       byte cap (very tall terminal + hot signal), the undrawn rows
-       below would otherwise keep stale content from earlier frames;
-       also cleans remnants after a terminal shrink. Functional
-       escape - survives the NO_COLOR strip (082). */
-    append_str(out, &p, "\x1b[0J");
+    portrait_emit(out, &p, side, cols, rows, utf8);
+    /* Erase from cursor to end of screen: cleans remnants after a
+       terminal shrink. Functional escape - survives the NO_COLOR
+       strip (082). */
+    append_str(out, &p, COL_RESET "\x1b[0J");
+    return p;
+}
 
+#ifndef _WIN32
+
+/* Longest one frame may hold the audio loop, which runs every 21 ms. */
+#define DRAW_WAIT_MS 8
+
+static long now_us(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000000L + t.tv_nsec / 1000L;
+}
+
+void ui_write_frame(const char *buf, int len) {
+    /* Raw mode makes stdout non-blocking. The audio loop waits with us,
+       so a full terminal gets DRAW_WAIT_MS in all, then the rest of the
+       frame is dropped; the next one starts again from the top. */
+    int off = 0;
+    long end = now_us() + DRAW_WAIT_MS * 1000L;
+    while (off < len) {
+        int w = (int)write(1, buf + off, (size_t)(len - off));
+        long left = end - now_us();
+        if (w > 0) {
+            off += w;
+            if (left <= 0) break;
+        } else if (w < 0 && errno == EAGAIN) {
+            /* whole ms only, so the wait ends before the deadline */
+            struct pollfd out_ready = { 1, POLLOUT, 0 };
+            if (left < 1000 ||
+                poll(&out_ready, 1, (int)(left / 1000)) <= 0) break;
+        } else if (w == 0 || errno != EINTR) {
+            break;
+        }
+    }
+}
+
+static char *frame_buf(void) {
+    static char out[UI_FRAME_CAP];
+    return out;
+}
+
+#else
+
+void ui_write_frame(const char *buf, int len) {
+    if (!con_thread) { con_write(buf, len); return; }
+    EnterCriticalSection(&con_lock);
+    con_frame = buf;
+    con_frame_len = len;
+    LeaveCriticalSection(&con_lock);
+    SetEvent(con_wake);
+}
+
+/* The buffer that is not being written. It may hold a frame still
+   waiting: that one is taken back, so a slow window gets fewer frames,
+   not older ones. */
+static char *frame_buf(void) {
+    static char out[2][UI_FRAME_CAP];
+    if (!con_thread) return out[0];
+    EnterCriticalSection(&con_lock);
+    con_frame = NULL;
+    char *b = con_sending == out[0] ? out[1] : out[0];
+    LeaveCriticalSection(&con_lock);
+    return b;
+}
+
+#endif
+
+void ui_draw_portrait(int16_t *buf, uint32_t frames, int late) {
+    unsigned int tw = 80, th = 24;
+    ui_term_get_size(&tw, &th);
+
+    /* Worst case is about 102 KB: 60 rows x 120 cells, each with its
+       own colour escape, plus the status panel and the blank lines
+       above the square. */
+    char *out = frame_buf();
+    int p = ui_build_frame(out, buf, frames, tw, th, term_utf8());
+    if (late) return;
     if (no_color_enabled()) p = ui_strip_sgr(out, p);
-    (void)!write(1, out, (size_t)p);
+    ui_write_frame(out, p);
 }

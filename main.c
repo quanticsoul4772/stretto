@@ -42,7 +42,7 @@ static const char USAGE[] =
 static const char HELP_BODY[] =
     "\n"
     "stretto - a tiny generative music synthesizer (C99 + Zig, no\n"
-    "malloc, single 128 KB arena). Runs live with an oscilloscope, or\n"
+    "malloc, single 128 KB arena). Runs live with a phase portrait, or\n"
     "renders to a 48 kHz stereo 16-bit WAV.\n"
     "\n"
     "  --render <s> <out.wav>  render s seconds (1..3600) to a WAV file;\n"
@@ -83,7 +83,7 @@ static const char HELP_BODY[] =
     "recall reproduces the run from bar 0 with those values.\n"
     "\n"
     "In live mode, press ? for the key map, q to quit.\n"
-    "NO_COLOR (non-empty) disables status/oscilloscope colors.\n"
+    "NO_COLOR (non-empty) disables status and portrait colors.\n"
     "Report bugs: https://github.com/quanticsoul4772/stretto/issues\n";
 
 static const char VERSION_TEXT[] =

@@ -568,7 +568,7 @@ COV_FLAGS = -O0 -g -Wall -Wextra -fprofile-arcs -ftest-coverage
 #                    in 081 (keys.c was already 100% via test_keys;
 #                    ui.c's draw/write/degrade/signal paths are
 #                    fork-driven by tests/unit/test_ui.c - the
-#                    remaining ~22 uncovered lines are the TTY-only
+#                    remaining uncovered lines are the TTY-only
 #                    termios bodies + die_sys, documented at the
 #                    ci.yml gate).
 COV_SRCS_MEASURED    = mixer.c wav.c audio_midi.c ui.c keys.c

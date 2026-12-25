@@ -131,7 +131,7 @@ def main():
         print("=== 6/7. SKIP: pywinpty not installed (pip install pywinpty) ===")
         return FAIL
 
-    def pty_session(env=None, keys=("s", "q"), settle=3.0, deadline=25.0):
+    def pty_session(env=None, keys=("?", "?", "s", "q"), settle=3.0, deadline=25.0):
         """Run the exe in a real ConPTY; return (pre-key output, tail,
         exitstatus). HARD deadline: kills the pty process regardless."""
         proc = winpty.PtyProcess.spawn([EXE], dimensions=(30, 100), env=env)
@@ -177,6 +177,7 @@ def main():
     # sits in panel L1, "scale" in L2 (each contiguous inside one
     # literal, so SGR runs can never split the word).
     report("status panel rendered", "stretto" in buf and "scale" in buf)
+    report("help overlay shown", "stretto keys" in tail)
     report("q quits clean (exit 0)", code == 0, f"exitstatus={code}")
     report("resume line with touched scale",
            "resume with: --seed" in tail and "--scale lydian" in tail)

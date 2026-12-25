@@ -6,14 +6,15 @@
 #     0 - clean exit (also good)
 #   anything else - bug / crash
 #
-# Two sub-checks:
+# First, without any audio: the terminal is restored on exit. Then two
+# sub-checks:
 #   1. Audio smoke: ./synth --no-ui (drives audio via PulseAudio)
 #   2. MIDI smoke:  ./synth --midi --no-ui (drives ALSA sequencer
 #      via snd-seq-dummy loopback so the wildcard subscribe path is
 #      exercised; synthetic controller appears as a MIDI_GENERIC
 #      readable port)
 #
-# Skipped automatically if PulseAudio is unavailable (CI without
+# The two are skipped automatically if PulseAudio is unavailable (CI without
 # an audio server, or restricted container). The MIDI sub-check
 # is independently skipped if snd-seq-dummy is not available in
 # the kernel module search path (most production rigs + stock
@@ -27,6 +28,32 @@ cd "$(dirname "$0")/.."
 # are plantable by other users on shared machines.
 ST=$(mktemp -d)
 trap 'rm -rf "$ST"' EXIT
+
+# ----- Restore on exit (no audio needed) -----
+# Raw mode starts before the audio connects, so with no server to reach
+# the synth restores the terminal and exits 1. That restore must reset
+# the colour, except with NO_COLOR. Runs before the PulseAudio probe so
+# that CI, which has no server, covers it too.
+if [ -x ./synth ] && command -v script >/dev/null 2>&1; then
+    esc=$(printf '\033')
+    restore() {
+        env "$@" PULSE_SERVER=unix:/nonexistent \
+            timeout 20 script -qec ./synth /dev/null < /dev/null | tr -d '\r'
+    }
+    out=$(restore -u NO_COLOR) || true
+    case "$out" in
+        *"${esc}[0m${esc}[?25h"*) echo "PASS: exit resets the colour" ;;
+        *) echo "FAIL: exit did not reset the colour"; exit 1 ;;
+    esac
+    out=$(restore NO_COLOR=1) || true
+    case "$out" in
+        *"${esc}[0m"*) echo "FAIL: exit sent a colour code despite NO_COLOR"; exit 1 ;;
+        *"${esc}[?25h"*) echo "PASS: exit with NO_COLOR sends no colour code" ;;
+        *) echo "FAIL: exit with NO_COLOR did not show the cursor"; exit 1 ;;
+    esac
+else
+    echo "SKIP: ./synth or script(1) unavailable; restore check skipped"
+fi
 
 # Probe PA availability. If pactl can't reach a server within
 # 1 second, skip the test rather than fail it.
@@ -73,6 +100,8 @@ esac
 #    FOREGROUND with inherited stdin and probes the same fd afterward
 #    (a </dev/tty redirect would open a fresh description and make the
 #    assertion vacuous).
+# Both write to /dev/tty: with any other stdout the synth runs headless
+# and never touches the terminal.
 # A uses SIGTERM, not SIGINT: non-interactive shells start background
 # jobs with SIGINT ignored, so a SIGINT-based check would silently not
 # kill the synth. Both sub-checks need script(1) + python3 to drive a
@@ -94,7 +123,7 @@ PYEOF
     cat > "$ST"/sigterm_check.sh <<EOF
 #!/bin/bash
 cd "$PWD"
-./synth </dev/tty >/dev/null 2>&1 &
+./synth </dev/tty >/dev/tty 2>&1 &
 pid=\$!
 sleep 2
 kill -TERM "\$pid" 2>/dev/null
@@ -108,7 +137,7 @@ EOF
 
     echo "=== terminal-restore A: SIGTERM during live mode (PTY) ==="
     out_a=$(timeout 30 script -qec "$ST"/sigterm_check.sh /dev/null | tr -d '\r')
-    echo "$out_a"
+    echo "$out_a" | grep -a -oE '(PROBE|TERMCHECK).*' || true
     case "$out_a" in
         *"TERMCHECK-OK rc=143"*)
             echo "PASS: SIGTERM terminal restore (exit 143)"
@@ -125,7 +154,7 @@ EOF
     cat > "$ST"/q_check.sh <<EOF
 #!/bin/bash
 cd "$PWD"
-./synth >/dev/null 2>"$ST"/q_stderr
+./synth >/dev/tty 2>"$ST"/q_stderr
 rc=\$?
 python3 "$ST"/term_probe.py || { echo "QCHECK-CORRUPT"; exit 1; }
 echo "QCHECK-OK rc=\$rc"
@@ -140,7 +169,7 @@ EOF
     # resonance which drift live. No literal reverb value asserted -
     # this PA-gated path stays unflaky.
     out_b=$( (sleep 2; printf s; sleep 0.5; printf r; sleep 0.5; printf q; sleep 1) | timeout 30 script -qec "$ST"/q_check.sh /dev/null | tr -d '\r')
-    echo "$out_b"
+    echo "$out_b" | grep -a -oE '(PROBE|QCHECK).*' || true
     case "$out_b" in
         *"QCHECK-OK rc=0"*)
             echo "PASS: clean-q fcntl + termios restore"
@@ -174,8 +203,12 @@ EOF
     #    termios directly from outside the session at each phase:
     #    raw while running -> sane + state T while stopped -> raw
     #    again after fg -> sane after clean q.
+    #    Runs twice: quitting must reset the colour, and with NO_COLOR
+    #    set it must send no colour code. The synth's stdout is opened
+    #    separately (>/dev/tty): it must not block either, or a paused
+    #    terminal would stop the sound.
     cat > "$ST"/tstp_pty.py <<PYEOF
-import os, pty, sys, termios, time, subprocess, signal
+import os, pty, re, sys, termios, time, subprocess, signal
 
 # Probe notes:
 # - Slave termios is only meaningful while the SYNTH owns the
@@ -195,12 +228,15 @@ def probe_raw(path):
     finally:
         os.close(fd)
 
-def fd0_nonblock(pid):
-    with open("/proc/%d/fdinfo/0" % pid) as f:
+def nonblock(pid, fd):
+    with open("/proc/%d/fdinfo/%d" % (pid, fd)) as f:
         for line in f:
             if line.startswith("flags:"):
                 return bool(int(line.split()[1], 8) & 0o4000)
     return False
+
+def fd0_nonblock(pid):
+    return nonblock(pid, 0)
 
 def synth_state():
     p = subprocess.run(["pgrep", "-nx", "synth"], capture_output=True, text=True)
@@ -219,24 +255,31 @@ def die(marker, child):
 child, master = pty.fork()
 if child == 0:
     os.execvp("bash", ["bash", "--norc", "-i"])
-slave = os.readlink("/proc/%d/fd/0" % child)
 
 def drain():
-    # keep the PTY's output buffer from filling and blocking the shell
+    # keep the PTY's output buffer from filling and blocking the shell;
+    # returns what was read
     import select
+    out = b""
     while select.select([master], [], [], 0)[0]:
         try:
-            if not os.read(master, 65536): break
+            got = os.read(master, 65536)
         except OSError:
             break
+        if not got: break
+        out += got
+    return out
 
 time.sleep(1); drain()
-os.write(master, b"cd " + os.environ["SYNTH_DIR"].encode() + b" && ./synth\n")
+# after the sleep: right after the fork, fd 0 may not be the PTY yet
+slave = os.readlink("/proc/%d/fd/0" % child)
+os.write(master, b"cd " + os.environ["SYNTH_DIR"].encode() + b" && ./synth >/dev/tty\n")
 time.sleep(2); drain()
 pid, st = synth_state()
 if pid is None: die("TSTP-PTY-NO-SYNTH", child)
 if not probe_raw(slave): die("TSTP-PTY-NOT-RAW-AT-START", child)
 if not fd0_nonblock(pid): die("TSTP-PTY-NO-NONBLOCK-AT-START", child)
+if not nonblock(pid, 1): die("TSTP-PTY-STDOUT-BLOCKS-AT-START", child)
 
 os.write(master, b"\x1a")          # the actual Ctrl-Z byte
 time.sleep(1.5); drain()
@@ -250,12 +293,29 @@ pid, st = synth_state()
 if st not in ("R", "S"): die("TSTP-PTY-NO-RESUME st=%s" % st, child)
 if not probe_raw(slave): die("TSTP-PTY-NOT-RERAW-AFTER-FG", child)
 if not fd0_nonblock(pid): die("TSTP-PTY-NO-NONBLOCK-AFTER-FG", child)
+if not nonblock(pid, 1): die("TSTP-PTY-STDOUT-BLOCKS-AFTER-FG", child)
 
-os.write(master, b"q")             # clean quit from the resumed session
-time.sleep(1.5); drain()
+# clean quit from the resumed session, with the terminal paused (Ctrl-S)
+# and then continued (Ctrl-Q): nothing may be lost
+os.write(master, b"\x13")
+time.sleep(0.5)
+os.write(master, b"q")
+time.sleep(0.5)
+os.write(master, b"\x11")
+tail = b""
+for _ in range(30):                # keep reading: a full PTY blocks the exit
+    time.sleep(0.05)
+    tail += drain()
 pid, st = synth_state()
 if pid is not None: die("TSTP-PTY-STILL-RUNNING-AFTER-Q", child)
 if fd0_nonblock(child): die("TSTP-PTY-NONBLOCK-LEAKED-TO-SHELL", child)
+if b"resume with: --seed" not in tail: die("TSTP-PTY-RESUME-LINE-LOST", child)
+if os.environ.get("NO_COLOR"):
+    if b"\x1b[?25h" not in tail: die("TSTP-PTY-NO-CURSOR-RESTORE", child)
+    if re.search(rb"\x1b\[[0-9;]*m", tail):
+        die("TSTP-PTY-COLOUR-DESPITE-NO-COLOR", child)
+elif b"\x1b[0m\x1b[?25h" not in tail:
+    die("TSTP-PTY-NO-COLOUR-RESET", child)
 
 os.write(master, b"exit\n")
 time.sleep(0.5); drain()
@@ -263,19 +323,23 @@ os.waitpid(child, 0)
 print("TSTP-PTY-OK")
 PYEOF
 
-    echo "=== terminal-restore C: Ctrl-Z restores, fg re-raws (interactive PTY) ==="
-    out_c=$(SYNTH_DIR="$PWD" timeout 60 python3 "$ST"/tstp_pty.py | tr -d '\r')
-    echo "$out_c"
-    case "$out_c" in
-        *"TSTP-PTY-OK"*)
-            echo "PASS: SIGTSTP suspend/resume terminal handling"
-            ;;
-        *)
-            pkill -x synth 2>/dev/null || true
-            echo "FAIL: SIGTSTP suspend/resume terminal handling (marker above)"
-            exit 1
-            ;;
-    esac
+    # PS1 is set so a coloured prompt cannot pass for synth output.
+    for nc in "-u NO_COLOR" "NO_COLOR=1"; do
+        echo "=== terminal-restore C: Ctrl-Z restores, fg re-raws, q resets (env $nc) ==="
+        # $nc is split into env's arguments on purpose
+        out_c=$(SYNTH_DIR="$PWD" PS1='$ ' timeout 60 env $nc python3 "$ST"/tstp_pty.py | tr -d '\r')
+        echo "$out_c"
+        case "$out_c" in
+            *"TSTP-PTY-OK"*)
+                echo "PASS: SIGTSTP suspend/resume terminal handling (env $nc)"
+                ;;
+            *)
+                pkill -x synth 2>/dev/null || true
+                echo "FAIL: SIGTSTP suspend/resume terminal handling (marker above)"
+                exit 1
+                ;;
+        esac
+    done
 
     rm -f "$ST"/term_probe.py "$ST"/sigterm_check.sh \
           "$ST"/q_check.sh "$ST"/q_stderr "$ST"/tstp_pty.py
