@@ -23,9 +23,9 @@
     },
     "win32": {
       "module": "audio_midi_winmm.c",
-      "library": "winmm.dll (midiInOpen / midiInProc / midiInGetDevCaps + MIDIHDR pool)",
+      "library": "winmm.dll (midiInOpen / midiInProc / midiInGetDevCaps)",
       "header": "mmsystem.h",
-      "transport": "midiInOpen(CALLBACK_FUNCTION) + 4 sysex MIDIHDR buffers + MIM_DATA short-message parser"
+      "transport": "midiInOpen(CALLBACK_FUNCTION) + MIM_DATA short-message parser"
     }
   },
   "surface": {
@@ -36,15 +36,15 @@
   },
   "cli": [
     { "flag": "--no-midi",            "effect": "audio_midi_init(-1); g_enabled stays 0" },
-    { "flag": "--midi",                "effect": "wildcard idx=-1; auto-subscribe to readable ALSA ports / WAVE_MAPPER on winmm" },
+    { "flag": "--midi",                "effect": "wildcard idx=-1; every listed ALSA port / the first device on winmm" },
     { "flag": "--midi <N>",            "effect": "explicit; decode (N>>8, N&0xFF) on linux, raw devid on winmm" },
     { "flag": "--midi-default",        "effect": "alias for --midi 0 (FR-002)" },
     { "flag": "--midi-channel <1..16>","effect": "channel filter at drain time, BEFORE CC dispatch" },
     { "flag": "--midi-list-devices",   "effect": "enumerate; print '<index> <name>' per device, capped at 32" }
   ],
   "tests": {
-    "unit": "tests/unit/test_midi.c (23 tests across US1/US2/US3 + T036 wildcard sentinel)",
-    "smoke": "tests/test_smoke_live.sh (audio + new --midi wildcard sub-check via snd-seq-dummy)"
+    "unit": "tests/unit/test_midi.c, test_midi_linux.c, test_midi_winmm.c, test_main.c",
+    "smoke": "tests/test_smoke_live.sh -> tests/midi_live.py (Note On via snd-seq-dummy, unplugging)"
   },
   "docs": {
     "arch": "ARCHITECTURE.md (T041 MIDI input surface subsection under Live audio backends)",

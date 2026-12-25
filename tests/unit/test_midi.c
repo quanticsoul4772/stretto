@@ -1,47 +1,13 @@
 /* tests/unit/test_midi.c - 003-midi-input Phase 3 unit tests (T014-T019)
  *
- * Per Constitution VI (tests-first, non-negotiable) + spec FR-051:
- * the 6 cases below MUST be authored before T020-T024 (US1 impl) and
- * MUST continue passing after US1 lands. Three unit-test families:
+ * What goes in through audio_midi_enqueue() and what the voices and the
+ * live parameters then do. The platform backends have their own files,
+ * test_midi_linux.c and test_midi_winmm.c; the command line is in
+ * test_main.c; a real note through a real sequencer is in
+ * tests/midi_live.py.
  *
- *   1. Pure-helper tests (T015 / T016 / T017) lock in the FR-010
- *      formula contract that audio_midi.c's drain Note-On handler
- *      (T020) must satisfy - they assert the contract that future
- *      dispatch will reuse. Tests pass NOW because they test the
- *      helper, not the drain (which currently does not call any
- *      scale/velocity helper - per stub drain behavior in the
- *      Phase 1+2 echo of PR #98).
- *
- *   2. End-to-end voice-stealing (T018) exercises the existing
- *      voice_pool_trigger_midi + voice_pool_release_midi (T007/T008
- *      from foundational) and validates Q1: idle-first pass, then
- *      in-release-second-pass (max env_time), then oldest-fallback
- *      third-pass. Drives env_step via voice_pool_mix so voices
- *      advance through A -> D -> R -> OFF.
- *
- *   3. No-midi opt-out path (T019) verifies FR-050 / FR-053 /
- *      Constitution III v1.0.1: audio_midi_init(-1) leaves
- *      g_enabled == 0, so audio_midi_enqueue early-returns and
- *      audio_midi_drain early-returns. voice_pool_active_mask()
- *      stays 0 after any sequence of enqueue+drain, proving the
- *      synth's audio path is byte-identical to baseline and the
- *      golden/regression_16s.sha256 hash is unaffected.
- *
- * Coverage lift rationale (this PR lifts CI gate over the per-file
- * thresholds that PR #98 broke):
- *   - T018 lifts voice.c above the 95% gate by exercising
- *     voice_pool_trigger_midi + voice_pool_release_midi +
- *     voice_pool_active_mask + voice_step (via voice_pool_mix).
- *   - T019 lifts audio_midi.c (no threshold yet, but builds
- *     measurability for US2/US3) by exercising audio_midi_init +
- *     audio_midi_drain + audio_midi_enqueue.
- *   - main.c is NOT lifted by these unit tests because the
- *     5-flag argv pre-scan lives inside main() and main() launches
- *     audio_play() (PulseAudio loop), making main() unsuitable for
- *     direct unit-test invocation. Lifting main.c requires either
- *     (a) extracting argv parsing into a callable helper (refactor
- *     follow-up), or (b) a fork+exec integration test exercising
- *     the synth binary with --no-midi. Documented as a follow-up.
+ * voice_pool_active_mask() is the only view into the pool. Voices take
+ * the free slots in order, so the n-th held key sits in slot n.
  */
 #include "test.h"
 #include "../../audio_midi.h"
@@ -226,8 +192,9 @@ TEST(midi_voice_stealing) {
      * then exercises the Q1 second-pass steal (max env_time in ENV_R
      * -- quietest, least audible to steal). */
     for (int n = 0; n < 10000; n++) voice_pool_mix();
+    voice_pool_release_midi(62, 1);         /* the first one: slot 2 */
+    for (int n = 0; n < 500; n++) voice_pool_mix();
     voice_pool_release_midi(61, 1);
-    voice_pool_release_midi(62, 1);
     voice_pool_release_midi(63, 1);
     for (int n = 0; n < 2000; n++) voice_pool_mix();
 
@@ -242,10 +209,16 @@ TEST(midi_voice_stealing) {
     }
     ASSERT_TRUE(count_after >= 10 && count_after <= 11);
 
-    /* Note Off matching by (key, channel) tuple (FR-012). Voice
-     * tagged with (key=60, channel=1) was the oldest trigger; match
-     * succeeds and sets its env_phase to ENV_R. Active mask still
-     * non-zero because ENV_R counts as "not ENV_OFF". */
+    /* Which one was it? With every other key released and silent, only
+     * the new note is left, in the slot it took. */
+    for (int k = 60; k <= 70; k++) voice_pool_release_midi((uint8_t)k, 1);
+    for (int n = 0; n < 40000; n++) voice_pool_mix();
+    ASSERT_EQ(voice_pool_active_mask(), 1u << 2);
+
+    /* Note Off matching by (key, channel) tuple (FR-012). The match
+     * succeeds and sets env_phase to ENV_R. Active mask still non-zero
+     * because ENV_R counts as "not ENV_OFF". */
+    voice_pool_trigger_midi(60, 100, 1);
     voice_pool_release_midi(60, 1);
     mask = voice_pool_active_mask();
     ASSERT_TRUE(mask != 0u);
@@ -268,6 +241,70 @@ TEST(midi_voice_stealing) {
     voice_pool_trigger_midi(74, 0, 1);
     mask = voice_pool_active_mask();
     ASSERT_TRUE(mask != 0u);
+}
+
+/* Which voice was taken? Release every other key and let them die away:
+   what still sounds is what was not released. */
+static uint32_t left_after_releasing(const uint8_t *keys, int n) {
+    for (int i = 0; i < n; i++) voice_pool_release_midi(keys[i], 1);
+    for (int i = 0; i < 40000; i++) voice_pool_mix();
+    return voice_pool_active_mask();
+}
+
+/* Q1 fallback: eleven held keys, none in release. The twelfth takes the
+   oldest one. env_time cannot tell: it starts again in every phase. */
+TEST(midi_voice_stealing_takes_the_oldest_held_note) {
+    test_init_synth();
+    voice_pool_init();
+    for (int i = 0; i < 11; i++) {
+        voice_pool_trigger_midi((uint8_t)(60 + i), 100, 1);
+        for (int n = 0; n < 1500; n++) voice_pool_mix();
+    }
+    voice_pool_trigger_midi(80, 100, 1);
+    /* All but 60. If 60 was not the one taken, it still sounds. */
+    static const uint8_t others[] = { 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 80 };
+    ASSERT_EQ(left_after_releasing(others, 11), 0u);
+}
+
+TEST(midi_voice_stealing_goes_on_in_order) {
+    test_init_synth();
+    voice_pool_init();
+    for (int i = 0; i < 14; i++) {          /* takes 60, 61 and 62 */
+        voice_pool_trigger_midi((uint8_t)(60 + i), 100, 1);
+        for (int n = 0; n < 1500; n++) voice_pool_mix();
+    }
+    static const uint8_t others[] = { 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73 };
+    ASSERT_EQ(left_after_releasing(others, 11), 0u);
+}
+
+/* A voice in release goes before any held one, however old. */
+TEST(midi_voice_stealing_prefers_a_released_note) {
+    test_init_synth();
+    voice_pool_init();
+    for (int i = 0; i < 11; i++) voice_pool_trigger_midi((uint8_t)(60 + i), 100, 1);
+    for (int n = 0; n < 10000; n++) voice_pool_mix();
+    voice_pool_release_midi(65, 1);
+    for (int n = 0; n < 2000; n++) voice_pool_mix();
+    voice_pool_trigger_midi(80, 100, 1);
+    static const uint8_t others[] = { 61, 62, 63, 64, 66, 67, 68, 69, 70, 80 };
+    ASSERT_TRUE(left_after_releasing(others, 10) != 0u);    /* 60 lives */
+}
+
+/* The generator's own triggers count as new as well: slot 0 (key 60) and
+   the kick's slot 8 (key 68) are the newest voices then, not the oldest. */
+TEST(midi_voice_stealing_counts_generated_notes_as_new) {
+    test_init_synth();
+    voice_pool_init();
+    for (int i = 0; i < 11; i++) {
+        voice_pool_trigger_midi((uint8_t)(60 + i), 100, 1);
+        for (int n = 0; n < 1500; n++) voice_pool_mix();
+    }
+    voice_pool_trigger_role(40, VOICE_SUB, ROLE_BASS);
+    voice_pool_trigger_drum(DRUM_KICK);
+    voice_pool_trigger_midi(80, 100, 1);    /* takes 61 */
+    static const uint8_t others[] = { 62, 63, 64, 65, 66, 67, 69, 70, 80 };
+    ASSERT_EQ(left_after_releasing(others, 9) & ~((1u << 0) | (1u << 8)), 0u);
+    ASSERT_EQ(voice_pool_active_mask() & ~((1u << 0) | (1u << 8)), 0u);
 }
 
 /* ============================================================
@@ -633,6 +670,96 @@ TEST(midi_cc_multi_sums_additive_to_cutoff) {
     audio_midi_enqueue(&e2);
     audio_midi_drain();
     ASSERT_EQ(voice_get_cutoff(), baseline + 36 + 16);
+}
+
+/* FR-020/FR-022: a knob has one position. Its message says where it is
+   now, so repeating it changes nothing and turning back undoes it. */
+static void send_cc(uint8_t cc, uint8_t value) {
+    midi_event_t ev = { .type = MIDI_EVENT_CC, .channel = 1,
+                        .key = cc, .value = value };
+    audio_midi_enqueue(&ev);
+    audio_midi_drain();
+}
+
+TEST(midi_cc_repeated_message_does_not_add_up) {
+    test_init_synth();
+    reset_cc_targets_to_interior();         /* cutoff 80 */
+    audio_midi_init(0);
+    for (int i = 0; i < 3; i++) send_cc(1, 100);
+    ASSERT_EQ(voice_get_cutoff(), 80 + 36);
+    for (int i = 0; i < 3; i++) send_cc(7, 100);
+    ASSERT_EQ(compressor_get_threshold(), 20000 + 2160);
+}
+
+TEST(midi_cc_turning_back_undoes_it) {
+    test_init_synth();
+    reset_cc_targets_to_interior();
+    audio_midi_init(0);
+    for (int v = 64; v <= 100; v++) send_cc(1, (uint8_t)v);
+    ASSERT_EQ(voice_get_cutoff(), 80 + 36);
+    for (int v = 100; v >= 64; v--) send_cc(1, (uint8_t)v);
+    ASSERT_EQ(voice_get_cutoff(), 80);
+}
+
+/* Cutoff ends at 30 and 180. Only what really changed is undone. */
+TEST(midi_cc_comes_back_from_both_ends) {
+    test_init_synth();
+    reset_cc_targets_to_interior();
+    audio_midi_init(0);
+    send_cc(1, 0);                          /* 80 - 64 */
+    ASSERT_EQ(voice_get_cutoff(), 30);
+    send_cc(1, 64);
+    ASSERT_EQ(voice_get_cutoff(), 80);
+    voice_set_cutoff(150);
+    send_cc(1, 127);                        /* 150 + 63 */
+    ASSERT_EQ(voice_get_cutoff(), 180);
+    send_cc(1, 64);
+    ASSERT_EQ(voice_get_cutoff(), 150);
+}
+
+TEST(midi_cc_two_knobs_on_one_target) {
+    test_init_synth();
+    reset_cc_targets_to_interior();
+    audio_midi_init(0);
+    send_cc(1, 100);
+    send_cc(74, 80);
+    send_cc(1, 100);
+    send_cc(74, 80);
+    ASSERT_EQ(voice_get_cutoff(), 80 + 36 + 16);
+    send_cc(1, 64);                         /* takes back only its own */
+    ASSERT_EQ(voice_get_cutoff(), 80 + 16);
+    send_cc(74, 64);
+    ASSERT_EQ(voice_get_cutoff(), 80);
+}
+
+/* FR-034: the value stays when the device goes away; a new session
+   starts from there and does not undo what the old one did. */
+TEST(midi_cc_value_stays_after_close) {
+    test_init_synth();
+    reset_cc_targets_to_interior();
+    audio_midi_init(0);
+    send_cc(1, 100);
+    audio_midi_close();
+    ASSERT_EQ(voice_get_cutoff(), 80 + 36);
+    audio_midi_init(0);
+    send_cc(1, 64);
+    ASSERT_EQ(voice_get_cutoff(), 80 + 36);
+    audio_midi_init(-1);
+}
+
+/* The untouched cutoff default (200) lies above the knob range. A knob
+   in the middle asks for no change, so it must not pull it down. */
+TEST(midi_cc_centre_changes_nothing) {
+    test_init_synth();
+    audio_midi_init(0);
+    reset_cc_targets_to_interior();
+    cc_snapshot_t before = snapshot_cc_params();
+    send_cc(1, 64);
+    send_cc(91, 64);
+    ASSERT_EQ(memcmp(&before, &(cc_snapshot_t){0}, sizeof before) != 0, 1);
+    ASSERT_EQ(voice_get_cutoff(), before.cutoff);
+    ASSERT_EQ(reverb_get_wet(), before.reverb_wet);
+    audio_midi_init(-1);
 }
 
 /* T031 (US3 / FR-004 + M1 fix): --midi-channel N drops events
@@ -1198,7 +1325,7 @@ TEST(midi_open_wildcard_sentinel) {
      * specific enumerated device index. */
     audio_midi_init(0);
     int rcw = audio_midi_open(-1);
-    ASSERT_TRUE(rcw == 0 || rcw == -1);
+    ASSERT_TRUE(rcw == 0 || rcw == -1 || rcw == -2);
     /* Even with init(0), close must reset g_enabled. After close,
      * enqueue+drain is a no-op: voices stay inactive. */
     audio_midi_close();

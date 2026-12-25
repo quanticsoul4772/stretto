@@ -93,6 +93,25 @@ static const char VERSION_TEXT[] =
     "This is free software: you are free to change and redistribute it.\n"
     "There is NO WARRANTY, to the extent permitted by law.\n";
 
+static void usage_exit(void) {
+    fputs(USAGE, stderr);
+    exit(1);
+}
+
+/* Digits only - strtoul would take "", "-5", "+5" and " 5" - and at most
+   max. Returns 1 and sets *out, or 0. */
+static int parse_uint(const char *s, uint32_t max, uint32_t *out) {
+    uint32_t v = 0;
+    if (*s == '\0') return 0;
+    for (; *s; s++) {
+        uint32_t d = (uint32_t)(unsigned char)*s - '0';
+        if (d > 9u || v > (max - d) / 10u) return 0;
+        v = v * 10u + d;
+    }
+    *out = v;
+    return 1;
+}
+
 /* PARAM_FLAGS (the preset-capture flag table) is defined in ui.c and
    shared via ui.h: the help overlay reads names/ranges from it, and
    unit-test binaries link ui.o without main.o. */
@@ -163,13 +182,12 @@ int main(int argc, char **argv) {
        instead. */
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
-            char *end;
-            unsigned long s = strtoul(argv[++i], &end, 10);
-            if (*end != '\0') {
+            uint32_t s;
+            if (!parse_uint(argv[++i], UINT32_MAX, &s)) {
                 fprintf(stderr, "seed: must be unsigned integer, got \"%s\"\n", argv[i]);
                 exit(1);
             }
-            gen_seed((uint32_t)s);
+            gen_seed(s);
         } else if (strcmp(argv[i], "--no-midi") == 0) {
             midi_explicit_no = 1;
         } else if (strcmp(argv[i], "--midi-list-devices") == 0) {
@@ -181,9 +199,8 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "--midi-channel: missing argument\n");
                 exit(1);
             }
-            char *end;
-            unsigned long ch = strtoul(argv[++i], &end, 10);
-            if (*end != '\0' || ch < 1 || ch > 16) {
+            uint32_t ch;
+            if (!parse_uint(argv[++i], 16, &ch) || ch < 1) {
                 fprintf(stderr,
                     "--midi-channel: expected integer 1..16, got \"%s\"\n",
                     argv[i]);
@@ -191,36 +208,21 @@ int main(int argc, char **argv) {
             }
             midi_channel_filter = (int)ch;
         } else if (strcmp(argv[i], "--midi") == 0) {
-            /* Optional numeric index. --midi alone = wildcard (no
-               specific device); --midi <N> = explicit index decode.
-               A non-numeric following arg is left in positional[] for
-               downstream parsing (matches the prior convention). */
-            if (i + 1 < argc && argv[i + 1][0] != '-') {
-                char *end;
-                unsigned long idx = strtoul(argv[i + 1], &end, 10);
-                if (*end == '\0') {
-                    /* Bound before the int cast: strtoul saturates
-                       overflow at ULONG_MAX, and an unchecked (int)
-                       cast wraps e.g. 4294967295 into the -1 wildcard
-                       sentinel silently. 65535 = max (client<<8)|port
-                       encoding on Linux; Windows ids are far smaller. */
-                    if (idx > 65535) {
-                        fprintf(stderr,
-                            "--midi: device index out of range: \"%s\" "
-                            "(see --midi-list-devices)\n", argv[i + 1]);
-                        exit(1);
-                    }
-                    midi_explicit_idx = (int)idx;
-                    i++;
-                } else {
-                    /* a non-numeric arg followed --midi (e.g.
-                       "--midi --no-ui") -- treat that as wildcard. */
-                    midi_wildcard = 1;
+            /* Optional index; --midi alone = every device. An argument
+               that starts with a digit, or an empty one, is meant as an
+               index and must be a good one (65535 is the largest
+               (client << 8) | port on Linux). Anything else stays for
+               the rest of the parser. */
+            if (i + 1 < argc && (argv[i + 1][0] == '\0'
+                || (argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9'))) {
+                uint32_t idx;
+                if (!parse_uint(argv[++i], 65535, &idx)) {
+                    fprintf(stderr, "--midi: bad device index \"%s\" "
+                            "(see --midi-list-devices)\n", argv[i]);
+                    exit(1);
                 }
+                midi_explicit_idx = (int)idx;
             } else {
-                /* No following arg (e.g. "--midi" at the end of argv)
-                   OR the following arg starts with '-' (another
-                   flag) -- either way, treat as wildcard. */
                 midi_wildcard = 1;
             }
         } else {
@@ -266,8 +268,7 @@ int main(int argc, char **argv) {
             } else {
                 if (positional_argc >= 8) {
                     fprintf(stderr, "too many arguments at \"%s\"\n", argv[i]);
-                    fputs(USAGE, stderr);
-                    exit(1);
+                    usage_exit();
                 }
                 positional[positional_argc++] = argv[i];
             }
@@ -328,29 +329,25 @@ int main(int argc, char **argv) {
            to a no-MIDI run (Constitution III). */
         fprintf(stderr, "MIDI: --midi is ignored in --render mode\n");
     } else if (midi_open_requested) {
-        /* Resolve device_index to audio_midi_open():
-         *   --midi <N>:    explicit N (decode on Linux: client<<8|port,
-         *                 pass direct on WinMM)
-         *   --midi-default: explicit 0 per FR-002 (alias for --midi 0)
-         *   --midi (no N): wildcard -1 (audio_midi_linux_init walks
-         *                 enumerate filter and auto-subscribe; winmm
-         *                 falls back to WAVE_MAPPER)
-         * g_current_device_index on the backend tracks this for
-         * idempotency + close-and-rebind on N change. */
+        /* --midi N: an index from the list. --midi-default: the first
+           device, as --midi 0. --midi alone: -1, every listed device on
+           Linux and the first one on Windows. */
         int idx;
         if (midi_explicit_idx >= 0)      idx = midi_explicit_idx;
         else if (midi_default_open)      idx = 0;
         else /* midi_wildcard */         idx = -1;
         audio_midi_init(midi_channel_filter);
-        if (audio_midi_open(idx) != 0) {
+        int rc = audio_midi_open(idx);
+        if (rc != 0) {
             /* FR-002: an explicit MIDI request that cannot be
              * satisfied is a startup error (exit non-zero). The
              * continue-without-MIDI path is FR-034's MID-SESSION
              * disconnect, not a failed startup open. audio_midi_open
              * already reset g_enabled = 0 on this path. */
             if (idx < 0) {
-                fprintf(stderr, "MIDI: no MIDI input devices found "
-                                "(see --midi-list-devices)\n");
+                fprintf(stderr, "MIDI: no MIDI input devices %s "
+                                "(see --midi-list-devices)\n",
+                        rc == -2 ? "could be opened" : "found");
             } else {
                 fprintf(stderr, "MIDI: device index %d unavailable "
                                 "(see --midi-list-devices)\n", idx);
@@ -366,18 +363,17 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--render") == 0) {
         if (argc != 4) {
             fprintf(stderr, "render: expected --render <seconds> <out.wav|->\n");
-            fputs(USAGE, stderr);
-            exit(1);
+            usage_exit();
         }
         char *end;
         long seconds = strtol(argv[2], &end, 10);
         if (*argv[2] == '\0' || *end != '\0') {
             fprintf(stderr, "render: seconds must be an integer, got \"%s\"\n", argv[2]);
-            exit(1);
+            usage_exit();
         }
         if (seconds < 1 || seconds > 3600) {
             fprintf(stderr, "render: seconds must be in 1..3600, got %ld\n", seconds);
-            exit(1);
+            usage_exit();
         }
         /* Capture line for renders (any exit path, including Ctrl-C,
            which has no handler on this path): seed only - the other
@@ -391,8 +387,7 @@ int main(int argc, char **argv) {
         if (argc == 2) ui_set_no_ui(1);
         audio_play();
     } else {
-        fputs(USAGE, stderr);
-        exit(1);
+        usage_exit();
     }
     return 0;
 }

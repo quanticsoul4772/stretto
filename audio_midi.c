@@ -27,6 +27,7 @@
 #include "voice.h"
 #include "effects.h"    /* T030 CC dispatch reaches voice/reverb/delay/compressor */
 #include "gen.h"
+#include <string.h>
 
 /* --- Module-static state --- *
  * Defaults to zero (BSS) at process start; --no-midi path leaves them
@@ -45,6 +46,10 @@ typedef struct {
     uint32_t     head;                          /* producer-write, atomic */
     uint32_t     tail;                          /* audio-thread-only, plain */
 } midi_queue_t;
+
+/* What each controller has changed its parameter by so far. A message
+   says where the knob is now, so only the difference is applied. */
+static int16_t g_cc_applied[128];
 
 static midi_queue_t q;  /* BSS-allocated (the 128 KB arena is untouched by MIDI). */
 
@@ -79,6 +84,32 @@ static const cc_map_entry_t CC_MAP[128] = {
     [93]  = { .target = CC_TARGET_DELAY_WET,        .scale = +1  },  /* Delay / Chorus Send */
     [123] = { .target = CC_TARGET_ALL_NOTES_OFF }                    /* All Notes Off (067): Note Off per sounding note; pedal-held survive per MIDI 1.0 */
 };
+
+/* The parameters a knob can move, indexed by cc_target_t. */
+static const struct {
+    void     (*adjust)(int delta);      /* clamps to the parameter's range */
+    uint16_t (*get)(void);
+} CC_PARAMS[] = {
+    [CC_TARGET_CUTOFF]            = { voice_adjust_cutoff,         voice_get_cutoff },
+    [CC_TARGET_RESONANCE]         = { voice_adjust_resonance,      voice_get_resonance },
+    [CC_TARGET_REVERB_WET]        = { reverb_adjust_wet,           reverb_get_wet },
+    [CC_TARGET_DELAY_WET]         = { delay_adjust_wet,            delay_get_wet },
+    [CC_TARGET_COMPRESSOR_THRESH] = { compressor_adjust_threshold, compressor_get_threshold },
+};
+
+/* Move the parameter to where this knob now puts it. Knobs on one
+   parameter add up (FR-022), because each remembers only its own share.
+   At the end of the range less changes than was asked for; counting the
+   real change is what lets the knob come back from there. */
+static void apply_cc(uint8_t cc, uint8_t value) {
+    int target = CC_MAP[cc].target;
+    int delta  = ((int)value - 64) * CC_MAP[cc].scale - g_cc_applied[cc];
+    if (delta == 0) return;     /* a clamp alone could move the value */
+    int before = CC_PARAMS[target].get();
+    CC_PARAMS[target].adjust(delta);
+    g_cc_applied[cc] = (int16_t)(g_cc_applied[cc]
+                                 + CC_PARAMS[target].get() - before);
+}
 
 /* FR-010 scale-degree + octave-clamp mapper. Computes the absolute
    MIDI note corresponding to raw input key K:
@@ -122,6 +153,7 @@ void audio_midi_init(int channel_filter) {
     g_channel_filter  = 0;
     g_drops           = 0;
     g_sustain_mask    = 0;
+    memset(g_cc_applied, 0, sizeof g_cc_applied);
     q.head            = 0;
     q.tail            = 0;
 
@@ -252,29 +284,16 @@ void audio_midi_drain(void) {
                 midi_release_or_hold(mapped_key, ev.channel);
                 break;
             case MIDI_EVENT_CC: {
-                /* US2 (spec 003 + tasks.md T030): CC dispatch via
-                 * CC_MAP[ev.key] -> adjust_*(delta). Formula
-                 * (data-model.md Entity 4 + H1 fix):
-                 *   delta = (V - 64) * scale
-                 * CC_TARGET_NONE entries are silently dropped --
-                 * no fprintf, no callback overhead (Principle VII).
-                 * Multiple CCs targeting the same parameter sum
-                 * additively per FR-022 because the adjust_* calls
-                 * compose over the previous value.
-                 * Bounds guard: CC_MAP has exactly 128 entries and
-                 * ev.key is uint8_t (0..255) filled by the backends -
-                 * a malformed producer value > 127 must not index
-                 * .rodata out of bounds. */
+                /* Bounds guard: CC_MAP has exactly 128 entries and
+                 * ev.key is a raw byte from the backends. */
                 if (ev.key > 127) break;
-                const cc_map_entry_t *entry = &CC_MAP[ev.key];
-                if (entry->target == CC_TARGET_NONE) break;
-                int delta = ((int)ev.value - 64) * (int)entry->scale;
-                switch (entry->target) {
+                switch (CC_MAP[ev.key].target) {
+                    case CC_TARGET_NONE: break;    /* silently dropped */
                     case CC_TARGET_SUSTAIN: {
                         /* CC#64 (065): raw VALUE semantics per MIDI 1.0
                          * (>= 64 pedal down, < 64 up), per channel. Down
                          * arms the hold; up flushes every voice held on
-                         * that channel. delta is meaningless here. */
+                         * that channel. */
                         uint16_t bit = (uint16_t)(1u << (ev.channel - 1));
                         if (ev.value >= 64) {
                             g_sustain_mask |= bit;
@@ -303,21 +322,7 @@ void audio_midi_drain(void) {
                         voice_pool_release_all_midi(ev.channel, pedal_down);
                         break;
                     }
-                    case CC_TARGET_CUTOFF:            voice_adjust_cutoff(delta);            break;
-                    case CC_TARGET_RESONANCE:         voice_adjust_resonance(delta);         break;
-                    case CC_TARGET_REVERB_WET:        reverb_adjust_wet(delta);              break;
-                    case CC_TARGET_DELAY_WET:         delay_adjust_wet(delta);               break;
-                    case CC_TARGET_DELAY_FEEDBACK:    delay_adjust_feedback(delta);          break;
-                    case CC_TARGET_FILTER_LFO_DEPTH:  voice_adjust_lfo_filter_depth(delta);  break;
-                    case CC_TARGET_MUTATION_RATE:
-                        /* gen_force_mutate() not yet implemented (Q-phase
-                         * out of scope for v1); CC is silently absorbed
-                         * so a producer that targets this slot does not
-                         * error, but produces no audible effect. */
-                        (void)delta;
-                        break;
-                    case CC_TARGET_COMPRESSOR_THRESH: compressor_adjust_threshold(delta);   break;
-                    default: break;  /* future targets: harmless no-op */
+                    default: apply_cc(ev.key, ev.value); break;
                 }
                 break;
             }

@@ -23,6 +23,7 @@ import ctypes.wintypes as wt
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -362,7 +363,13 @@ def main():
     devices = [ln for ln in r.stdout.decode(errors="replace").splitlines() if ln.strip()]
     report("--midi-list-devices exit 0", r.returncode == 0)
     if devices:
-        print(f"  ({len(devices)} input device(s) present - open-failure checks skipped)")
+        # contracts/cli.md: "<index> <name>"; the index is what --midi takes
+        report("every line is '<index> <name>'",
+               all(re.fullmatch(r"\d+ \S.*", ln) for ln in devices),
+               f"{len(devices)} device(s)")
+        r = run(["--midi", "999", "--no-ui"])
+        report("--midi 999 fails loud",
+               r.returncode == 1 and b"index 999 unavailable" in r.stderr)
     else:
         report("zero-device notice",
                b"no MIDI input devices found" in r.stderr)

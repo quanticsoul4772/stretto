@@ -58,7 +58,7 @@ The `main.c` argv pre-scan (existing pattern) strips `--seed N` and the `--midi*
 | 0 | Success. Includes: `--midi-list-devices` printed and returned (even with zero devices); normal live-mode exit via 'q'; normal render-mode completion (including with ignored `--midi*` flags). |
 | 0 | `--help` / `-h` / `--version` (added 2026-07-08): print to **stdout** and exit 0, taking precedence over **every** other flag including `--midi*` and `--render` — the GNU Coding Standards §4.8 "ignore other options and arguments" semantics. `--midi-list-devices --help` therefore prints help, not the device list. |
 | 1 | Usage error: unknown flag, missing argument, out-of-range value, `--midi-channel` without an open flag. |
-| 1 | MIDI startup error (FR-002): `--midi N` requested but no device at index N; `--midi` (wildcard) / `--midi-default` requested but zero devices enumerated or the backend open failed. |
+| 1 | MIDI startup error (FR-002): `--midi N` requested but no device at index N; `--midi` (wildcard) / `--midi-default` requested but zero devices enumerated, or none could be opened. |
 | 1 | Render error: seconds out of range, output file unwritable, etc. (existing behavior). |
 
 **Specific error messages** (exact strings, for test assertion):
@@ -66,7 +66,9 @@ The `main.c` argv pre-scan (existing pattern) strips `--seed N` and the `--midi*
 | Condition | Message (to stderr) | Exit |
 |-----------|---------------------|------|
 | `--midi 99` but device index 99 absent | `MIDI: device index 99 unavailable (see --midi-list-devices)` | 1 |
-| `--midi` (wildcard) or `--midi-default` with zero devices / backend open failure | `MIDI: no MIDI input devices found (see --midi-list-devices)` (wildcard) or `MIDI: device index 0 unavailable (see --midi-list-devices)` (default) | 1 |
+| `--midi` (wildcard): devices are there, but none could be opened | `MIDI: no MIDI input devices could be opened (see --midi-list-devices)` | 1 |
+| `--midi ""`, `--midi 5x`, `--midi 65536`: starts like an index but is none | `--midi: bad device index "5x" (see --midi-list-devices)` | 1 |
+| `--midi` (wildcard) or `--midi-default` with zero devices | `MIDI: no MIDI input devices found (see --midi-list-devices)` (wildcard) or `MIDI: device index 0 unavailable (see --midi-list-devices)` (default) | 1 |
 | `--midi-channel 17` (out of range) | `--midi-channel: expected integer 1..16, got "17"` | 1 |
 | `--midi-channel 0` | `--midi-channel: expected integer 1..16, got "0"` (all-channels = omit the flag) | 1 |
 | `--midi-channel 5` without `--midi` / `--midi-default` | `--midi-channel: requires --midi or --midi-default` | 1 |
@@ -90,8 +92,8 @@ When at least one device is found (stdout):
 
 - **G1**: When `--no-midi` is set (explicit or implicit), the synth MUST NOT spawn a MIDI thread, MUST NOT call ALSA / winmm APIs, and MUST NOT allocate the `midi_queue_t` from the arena. (FR-005, FR-050; preserves the byte-identical baseline regression per FR-053.)
 - **G2**: When `--midi N` is set and the device opens successfully, the synth MUST begin processing MIDI events within one `render_chunk` of the first event arriving (≤21 ms latency for Note On → audible output, per SC-001).
-- **G3**: When the device disconnects mid-session (Q3 / FR-034), the synth MUST continue playing from internal generative state and MUST NOT crash, segfault, or exit. The status row (if `--no-ui` is not set) MAY display "MIDI: disconnected"; in `--no-ui` mode, the disconnect is silent.
-- **G4**: When `--midi-channel N` is set (1..16), events on other channels MUST be silently dropped (no fprintf, no malloc). When `--midi-channel 0` (or omitted), all channels are accepted.
+- **G3**: When the device disconnects mid-session (Q3 / FR-034), the other connected devices (Linux) MUST keep working, and the synth MUST continue playing from internal generative state and MUST NOT crash, segfault, or exit. The status row (if `--no-ui` is not set) MAY display "MIDI: disconnected"; in `--no-ui` mode, the disconnect is silent.
+- **G4**: When `--midi-channel N` is set (1..16), events on other channels MUST be silently dropped (no fprintf, no malloc). When it is omitted, all channels are accepted.
 - **G5**: When the ring buffer is full (consumer falls behind), new events are silently dropped. The drop count is exposed via `audio_midi_drop_count()` (no UI display in v1).
 - **G6**: In `--render` mode the synth MUST NOT open a MIDI device or enable the queue, regardless of `--midi*` flags. `render_chunk` is the queue consumer, so an open device could inject events into a seeded render; skipping the open keeps every seeded render a pure function of (`--seed`, argv) per Constitution Principle III.
 - **G7**: A failed startup open (`audio_midi_open` != 0) MUST exit non-zero (FR-002) AND MUST reset `g_enabled = 0` before exiting, so no phantom-device state can exist even transiently. FR-034's continue-without-MIDI semantics apply ONLY to a mid-session disconnect of a successfully-opened device.
@@ -117,6 +119,8 @@ The following cases are testable via `tests/unit/test_midi.c` (the cross-platfor
 | CT-11 | No `--midi` (default) produces byte-identical output to a baseline run (FR-050, FR-053). |
 | CT-12 | `--render 4 out.wav --midi --seed 0` prints `MIDI: --midi is ignored in --render mode`, never opens a device, and produces byte-identical output to `--render 4 out.wav --seed 0` (G6, Constitution III). |
 
-Cases CT-8, CT-9, CT-10, CT-11 are covered by `tests/unit/test_midi.c` / `tests/test_bitexact.sh` and run in CI on every PR.
-Cases CT-3 and the wildcard open path are exercised by `tests/test_smoke_live.sh` (snd-seq-dummy loopback) and auto-skip on CI runners without libasound / snd-seq-dummy.
-Cases CT-1, CT-2, CT-4, CT-5, CT-6, CT-7, CT-12 assert `main()`-level argv behavior and are **not yet automated** — `main.c` is process-level (excluded from unit linking and coverage measurement per the Makefile `COV_SRCS_INTERACTIVE` rationale). They are the contract for manual verification and for a future fork+exec integration test; declared here rather than silently untested.
+Where they are checked (all in CI on every PR):
+- CT-1: the list with devices in `tests/unit/test_midi_linux.c` and `test_midi_winmm.c`, against stand-ins for ALSA and winmm; the printed line in `tests/test_smoke_live.sh` and `tests/midi_live.py`.
+- CT-2, CT-4 to CT-7, CT-12: `tests/unit/test_main.c`, which runs the real `main()` in a child process.
+- CT-3 and the wildcard: `tests/midi_live.py`, a Note On through `snd-seq-dummy` that must be heard within 1 s; opening index 0 in `tests/unit/test_midi_winmm.c`.
+- CT-8 to CT-11: `tests/unit/test_midi.c` and `tests/test_bitexact.sh`.

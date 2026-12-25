@@ -1,55 +1,23 @@
-/* audio_midi_linux.c - libasound ALSA sequencer backend (T022 + PR
- * bind wiring).
+/* audio_midi_linux.c - libasound ALSA sequencer backend.
  *
- * Backend design:
- *   snd_seq_t *g_seq, int g_port, pthread_t g_thread, int
- *   g_current_device_index - module-static singleton state. Init
- *   creates a SND_SEQ_OPEN_INPUT handle to "default", names the
- *   client "Stretto", creates one generic writable application
- *   port "Stretto Input", auto-subscribes via snd_seq_connect_from
- *   to either a single decoded (client<<8)|port address (explicit
- *   `synth --midi N`) or to every enumerated MIDI_GENERIC /
- *   MIDI_KEYBOARD port (wildcard `synth --midi`, N == -1), spawns
- *   one worker pthread that polls snd_seq_poll_descriptors_count for
- *   100 ms, drains any pending events via snd_seq_event_input,
- *   and re-enqueues each NOTEON/NOTEOFF/CONTROLLER into the SPSC
- *   ring via audio_midi_enqueue().
+ * Init opens an input handle to "default", names the client "Stretto",
+ * creates one port "Stretto Input" and connects it to one device
+ * (--midi N) or to every listed one (--midi). One pthread polls for
+ * 100 ms at a time and puts Note On/Off, CC and pitch bend into the SPSC
+ * ring through audio_midi_enqueue(). Other events are dropped: the ring
+ * has 256 slots, so MIDI_EVENT_NONE is never queued.
  *
- *   Auto-subscribe (vs the Phase-1+2 "wait for `aconnect`" pattern)
- *   is the actual spec T022 contract: spec asks the implementer to
- *   "subscribe to all clients/ports that send MIDI Keyboard events
- *   (via snd_seq_connect_from ... iterating the enumerate output)"
- *   which this implementation now honors. Per-port connect failures
- *   in wildcard mode are tolerated (already-subscribed / permission
- *   errors are not fatal for the whole wildcard); explicit-mode
- *   connect failures return -1 because the operator hand-picked that
- *   source and a misroute is operator-visible (FR-002).
+ * ALSA counts channels 0..15, midi_event_t 1..16: each parser branch
+ * adds 1.
  *
- *   All non-subscribed event types (active sensing, clock, sysex,
- *   etc.) fall through silently - queue slots are precious (256
- *   entries), so MIDI_EVENT_NONE is NOT enqueued for them.
+ * Shutdown: audio_midi_linux_close clears g_run and joins the thread,
+ * which looks at it at least every 100 ms.
  *
- *   ALSA uses 0..15 for channels; MIDI_EVENT_NOTE_ON.channel lives
- *   in the MIDI 1.0 1..16 domain, so each parser branch adds +1.
- *
- *   Cooperative shutdown: audio_midi_linux_close clears the atomic
- *   g_run flag, joins the pthread. The worker's loop body polls for
- *   100 ms then exits; full shutdown latency is one poll window
- *   with no self-pipe / spare fd required.
- *
- *   Idempotent + re-bind: same device_index is a no-op (worker keeps
- *   running, g_current_device_index unchanged). Different device_index
- *   tears down via audio_midi_linux_close() then re-opens. callers
- *   that genuinely want to swap devices between renders should call
- *   audio_midi_close() explicitly between calls (cleaner Lua-style
- *   lifecycle).
- *
- * FR-034 + Q3 (no auto-reconnect): disconnect during operation
- * (PORT_EXIT / CLIENT_EXIT) is handled in the worker; the
- * close-and-reopen-loop happens only on explicit reopen, NOT on
- * disconnect. After disconnect the synth continues playing from
- * internal generative state and CC-modulated parameters retain
- * their last value.
+ * Unplugging (FR-034): the kernel removes the connection and tells us
+ * with PORT_UNSUBSCRIBED (sound/core/seq/seq_ports.c). PORT_EXIT and
+ * CLIENT_EXIT go only to clients connected to System:Announce, which we
+ * are not. The other keyboards go on; the thread ends with the last one.
+ * Nothing is reopened, the music plays on, and CC values stay.
  *
  * Compile guard: this .o is in Makefile's OBJS but not WIN_OBJS so
  * Windows builds never see these symbols. The .c file pulls in
@@ -80,6 +48,8 @@ static pthread_t  g_thread;
  * with __atomic_store_n / __ATOMIC_RELEASE. Pairing honors the C11
  * acquire/release model in audio_midi.c's research.md D3. */
 static uint32_t   g_run   = 0u;
+static int        g_subs  = 0;     /* connected devices; the worker's
+                                      once it runs */
 /* Last device_index passed in to audio_midi_linux_init. -1 means
  * either "wildcard" or "never initialized". Same value on a
  * subsequent open is a no-op (idempotency); different value
@@ -146,19 +116,10 @@ static void *midi_worker(void *arg) {
                     qev.value   = (uint8_t)(raw14 >> 7);
                     break;
                 }
-                case SND_SEQ_EVENT_PORT_EXIT:
-                    /* fallthrough */
-                case SND_SEQ_EVENT_CLIENT_EXIT:
-                    /* FR-034 graceful disconnect: a connected ALSA
-                       source port (PORT_EXIT) or whole client
-                       (CLIENT_EXIT) just went away. Do NOT call
-                       audio_midi_close() here -- that path calls
-                       audio_midi_linux_close() which pthread_joins
-                       this very thread, and pthread_join-on-self is
-                       undefined behavior. Instead, flip the
-                       cooperative-shutdown flag so the outer loop
-                       exits; app shutdown then completes the teardown
-                       cleanly via audio_midi_close(). */
+                case SND_SEQ_EVENT_PORT_UNSUBSCRIBED:
+                    /* Not audio_midi_close(): that would join this very
+                       thread. It is still called on the way out. */
+                    if (--g_subs > 0) continue;
                     __atomic_store_n(&g_run, 0u, __ATOMIC_RELEASE);
                     return NULL;
                 default:
@@ -174,19 +135,7 @@ static void *midi_worker(void *arg) {
 }
 
 int audio_midi_linux_init(int device_index) {
-    /* FR-001 + FR-002: --midi [N] opens a specific enumerated device,
-     * --midi-default is an alias for --midi 0. main.c passes -1 for
-     * the wildcard / no-explicit-N case ("synth --midi" alone) which
-     * auto-subscribes to every readable MIDI_GENERIC / MIDI_KEYBOARD
-     * port. The decode (client<<8)|port mirrors audio_midi_linux_list_devices
-     * (PR #108) so the enumerate output is directly bindable. */
-    
-    /* Idempotency + re-bind: same-N is a no-op (worker keeps running).
-     * Different-N tears down via audio_midi_linux_close(); main.c is
-     * expected to call audio_midi_close() between renders but doing
-     * the defensive close-and-rebind here keeps test env's T034
-     * round-trip (audio_midi_open(0) then audio_midi_open(1)) green
-     * without tying the contract to a specific caller discipline. */
+    /* The same device again is a no-op, another one closes and reopens. */
     if (g_seq != NULL && g_current_device_index == device_index) return 0;
     if (g_seq != NULL) audio_midi_linux_close();
 
@@ -205,108 +154,27 @@ int audio_midi_linux_init(int device_index) {
         return -1;
     }
 
-    int sub_count = 0;
-    if (device_index >= 0) {
-        /* Explicit --midi N: decode (client<<8)|port (matching the
-         * encode in audio_midi_linux_list_devices; identical to ALSA
-         * addr convention used by amidi / aconnect). aconnect to a
-         * single source. If the source port is no longer present
-         * (e.g., the operator's USB controller was unplugged between
-         * --midi-list-devices and --midi N), snd_seq_connect_from
-         * fails and we return -1. Per FR-034 + Q3 no auto-reconnect
-         * on disconnect: we cannot substitute the wildcard path
-         * here because the operator picked that specific N
-         * deliberately and a silent fallback to wildcard would
-         * obscure an operator-visible misroute. */
-        if (device_index == 0) {
-            /* --midi 0 / --midi-default: raw index 0 decodes to ALSA
-             * client 0 port 0 = the kernel's System Timer port, which
-             * is never a MIDI device (connecting would deliver timer
-             * queue events, not notes). Per FR-002's intent ("open
-             * the default device"), 0 means the FIRST device from
-             * --midi-list-devices; remap before decoding. */
-            midi_input_device_t devs[MIDI_LIST_DEVICES_CAP];
-            int32_t n = 0;
-            if (audio_midi_linux_list_devices(devs, &n) != 0 || n == 0) {
-                snd_seq_close(seq);
-                return -1;
-            }
-            device_index = devs[0].index;
-        }
-        int src_client = (device_index >> 8) & 0xFF;
-        int src_port   = device_index & 0xFF;
-        if (snd_seq_connect_from(seq, synth_port, src_client, src_port) < 0) {
-            snd_seq_close(seq);
-            return -1;
-        }
-        sub_count = 1;
-    } else {
-        /* Wildcard --midi (no N). Iterate the same enumerate filter
-         * (CAP_READ + MIDI_GENERIC) and aconnect to each matching
-         * source. MIDI_GENERIC is the broadest alsa-lib category
-         * (= "anything that doesn't fit a more-specific
-         * SYNTHESIZER type"), which historically envelopes keyboards
-         * AND generic controllers - the spec's intent for "MIDIO
-         * Keyboard events" (research.md D1). The prior
-         * MIDI_KEYBOARD filter hit a non-existent upstream alsa-lib
-         * macro (SND_SEQ_PORT_TYPE_MIDI_KEYBOARD is NOT defined in
-         * /usr/include/alsa/seq.h on stock Ubuntu; the constant was
-         * either invented or copied from an old fork); the
-         * MIDI_GENERIC-only filter is the correct upstream libasound
-         * vocabulary and matches what --gc-sections + libasound2-dev
-         * builds expect.
-         *
-         * Per-port connect failures (already-subscribed / permission
-         * denied / source just unplugged) are tolerated and silently
-         * dropped because the wildcard contract is "best-effort
-         * subscribe to all readable MIDI controllers", not "every
-         * individual source succeeds". Cap at MIDI_LIST_DEVICES_CAP
-         * (defined in audio_midi.h) so the rarest studio-rig
-         * scenarios (>32 controllers) don't run away. */
-        snd_seq_client_info_t *cinfo;
-        snd_seq_client_info_alloca(&cinfo);
-        snd_seq_client_info_set_client(cinfo, -1);   /* rewind iterator */
-        int my_client = snd_seq_client_id(seq);
-        while (snd_seq_query_next_client(seq, cinfo) >= 0) {
-            int client = snd_seq_client_info_get_client(cinfo);
-            if (client == my_client) continue;   /* skip Stretto itself */
-            snd_seq_port_info_t *pinfo;
-            snd_seq_port_info_alloca(&pinfo);
-            snd_seq_port_info_set_client(pinfo, client);
-            snd_seq_port_info_set_port(pinfo, -1);  /* rewind to first port */
-            while (snd_seq_query_next_port(seq, pinfo) >= 0) {
-                unsigned int caps = snd_seq_port_info_get_capability(pinfo);
-                unsigned int type = snd_seq_port_info_get_type(pinfo);
-                if (!(caps & SND_SEQ_PORT_CAP_READ)) continue;
-                /* MIDI_GENERIC only - see the surrounding comment
-                 * block for the lift from the invented
-                 * MIDI_KEYBOARD alias (which is NOT in upstream
-                 * alsa-lib). MIDI_GENERIC is what libasound's
-                 * snd_seq_port_info_get_type() returns for USB-MIDI
-                 * keyboards + class-compliant controllers AND any
-                 * port that does not declare a more specific
-                 * SYNTHESIZER type. The dual-filter (CAP_READ +
-                 * MIDI_GENERIC) matches what `aconnect` would
-                 * connect to by default. */
-                if (!(type & SND_SEQ_PORT_TYPE_MIDI_GENERIC)) continue;
-                int src_port = snd_seq_port_info_get_port(pinfo);
-                /* Per-port connect errors are tolerated in wildcard mode. */
-                snd_seq_connect_from(seq, synth_port, client, src_port);
-                sub_count++;
-                if (sub_count >= MIDI_LIST_DEVICES_CAP) break;
-            }
-            if (sub_count >= MIDI_LIST_DEVICES_CAP) break;
-        }
+    /* What to connect to. -1: everything --midi-list-devices shows. 0:
+       the first of those (FR-002) - as an address it would be the
+       kernel's System Timer, never a MIDI device. Else the address
+       (client << 8) | port that the list prints. */
+    midi_input_device_t devs[MIDI_LIST_DEVICES_CAP];
+    int32_t n = 1;
+    devs[0].index = device_index;
+    if (device_index <= 0) {
+        if (audio_midi_linux_list_devices(devs, &n) != 0) n = 0;
+        if (device_index == 0 && n > 1) n = 1;
     }
-
-    if (sub_count == 0) {
-        /* FR-002: when no MIDI device is connected, the synth exits
-         * with a non-zero code. audio_midi_open's -1 return drives
-         * main.c's "MIDI: device index N unavailable" error path
-         * (and for wildcard N=-1, the same error fires when no
-         * hardware is connected at all). */
+    g_subs = 0;
+    for (int i = 0; i < n; i++) {
+        /* With --midi one that cannot be connected (in use, unplugged a
+           moment ago) does not keep the others out. */
+        if (snd_seq_connect_from(seq, synth_port, (devs[i].index >> 8) & 0xFF,
+                                 devs[i].index & 0xFF) == 0) g_subs++;
+    }
+    if (g_subs == 0) {
         snd_seq_close(seq);
-        return -1;
+        return device_index < 0 && n > 0 ? -2 : -1;
     }
 
     g_seq  = seq;
@@ -339,14 +207,11 @@ void audio_midi_linux_close(void) {
 }
 
 int audio_midi_linux_list_devices(midi_input_device_t *out, int32_t *count) {
-    /* T034, finally real (the long-standing stub returned -1 and made
-       --midi-list-devices print nothing on every platform). Walks the
-       sequencer with the SAME dual filter the wildcard open path uses
-       (CAP_READ + MIDI_GENERIC), so what this lists is exactly what
-       `--midi` would subscribe to. index is the (client<<8)|port
-       encoding audio_midi_linux_init decodes for explicit --midi N -
-       list output is directly bindable. name is "client port",
-       truncated to the struct's 64 bytes. */
+    /* Every port that can be read (CAP_READ) and is a general MIDI port
+       (MIDI_GENERIC: keyboards and controllers, not synthesizers). init
+       connects to exactly these for --midi. index is the address
+       (client << 8) | port, which --midi N takes; name is "client port",
+       cut to the struct's 64 bytes. */
     *count = 0;
     snd_seq_t *seq;
     if (snd_seq_open(&seq, "default", SND_SEQ_OPEN_INPUT, 0) < 0)
