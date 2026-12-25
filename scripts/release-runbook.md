@@ -129,7 +129,9 @@ Since v1.4.0:
   re-enters raw mode
 - Arrow keys no longer mutate parameters in live mode (CSI sequences
   swallowed; Windows scancode twin filtered); 1-2-row terminals no
-  longer scroll-flood; stale scope rows erased every frame
+  longer scroll-flood; stale rows erased every frame
+- Phase portrait in place of the oscilloscope; a slow or paused
+  terminal no longer interrupts the sound
 - Distribution: bash/zsh completions installed by install.sh, make
   install, and brew; releases attach stretto-demo.wav and the
   completion files

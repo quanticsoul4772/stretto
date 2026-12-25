@@ -52,7 +52,7 @@ Covers, each with observable pass/fail and a deadline:
 | 3 | stdout-dash piping | `--render 2 - \| file` byte-identical to file render (Git Bash pipes are binary-safe; PowerShell < 7.4 is NOT — documented in README) |
 | 4 | winmm MIDI, zero-input-device host | `--midi-list-devices` → contract message, exit 0; `--midi` / `--midi N` / `--midi-default` → exact contract errors, exit 1 |
 | 5 | waveOut live smoke | `--no-ui` survives 6 s (device opened, no crash), then is terminated BY THE HARNESS (expected — TerminateProcess, no exit-code assertion) |
-| 6 | Real-console UI (needs pywinpty) | ConPTY session: ANSI escapes + rich status panel render (`stretto` + `scale`, UI mode engaged, not degrade); `s` then `q` → clean exit 0; resume line contains `--seed` and `--scale lydian` |
+| 6 | Real-console UI (needs pywinpty) | ConPTY session: ANSI escapes + rich status panel render (`stretto` + `scale`, UI mode engaged, not degrade); `?` shows the help overlay, `?` again closes it; `s` then `q` → clean exit 0; resume line contains `--seed` and `--scale lydian` |
 | 7 | NO_COLOR (needs pywinpty) | ConPTY with NO_COLOR=1: status panel renders with zero SGR sequences; `q` exits 0 |
 
 ## 2b. CI variant (079)
@@ -111,11 +111,19 @@ In a real Windows Terminal / conhost window:
 
 ```
 .\stretto.exe
-# wait for audio + oscilloscope, then press Ctrl-C
+# wait for audio + portrait, then press Ctrl-C
 ```
 
 PASS: clean quit, terminal restored, `resume with: --seed N` printed,
-no crash dialog. The handling is `ui.c`'s `ui_term_read_key` (0x03 →
+no crash dialog. The handling is `ui.c`'s `con_read_key` (0x03 →
 `q`, reachable because raw mode clears `ENABLE_PROCESSED_INPUT`).
 Status: **not yet human-verified** as of 2026-07-11; the code path is
 present and the equivalent `q` path passes under ConPTY.
+
+## 7. Manual-only: a paused window
+
+In a classic console window (not Windows Terminal), while it plays,
+select some text with the mouse and wait a few seconds. Then press Esc.
+
+PASS: the display stops while the text is selected, the sound does not,
+and the display carries on after Esc.
