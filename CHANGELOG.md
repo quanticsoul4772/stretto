@@ -10,6 +10,7 @@ The live oscilloscope is replaced by a phase portrait of the audio.
 - **Interface**: `ui_draw_oscilloscope` is now `ui_draw_portrait`; it takes a third argument, set when the audio loop is behind: the frame is built but not sent. `ui_build_frame` builds a frame without sending it and `ui_write_frame` sends one.
 - **The sound never waits for the display**: on Linux a frame the terminal takes only in part gets at most 8 ms more, then its rest is dropped. On Windows a console thread makes every console call, so a repaint or selected text no longer stops the audio, as it did with the oscilloscope. A slow or paused terminal shows fewer frames.
 - **Fixed**: `--no-ui` typed at a Linux terminal stopped the sound, because the key check waited for a whole line; headless mode on Linux no longer reads keys (quit with Ctrl-C). Quitting on a full or paused Linux terminal could lose the `resume with:` line. Ctrl+Break on Windows now restores the console, also when it overlaps a quit or the window closing: the second one waits until the restore is finished.
+- **Help overlay on Linux**: on a slow or paused terminal all of it now arrives once there is room, and closing it always clears it. It is also shown again after Ctrl-Z. The sound does not wait for either.
 - **Output**: quitting resets the colour, except with `NO_COLOR`. On Windows a frame is written in binary mode. `utf-8` and `UTF8` locales count as UTF-8.
 
 ## Recent: the synth engine is Zig (087-111)

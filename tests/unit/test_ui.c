@@ -22,16 +22,35 @@
 #include "test.h"
 #include "../../ui.h"
 #include "../../config.h"
+#include <errno.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <signal.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <time.h>
+
+/* ui.c's write() lands here. With most_per_write set it behaves like a
+   terminal with little room: it takes at most that many bytes, and
+   nothing at all on every second call. */
+static size_t most_per_write = 0;
+
+ssize_t write(int fd, const void *buf, size_t n) {
+    static unsigned calls;
+    if (most_per_write) {
+        if (++calls % 2 == 0) {
+            errno = EAGAIN;
+            return -1;
+        }
+        if (n > most_per_write) n = most_per_write;
+    }
+    return syscall(SYS_write, fd, buf, n);
+}
 
 /* Reap pid with a ~30 s deadline; SIGKILL + final blocking reap if
    it neither exits nor (when flags & WUNTRACED) stops in time.
@@ -586,6 +605,7 @@ TEST(write_frame_gives_up_on_a_closed_output) {
     if (pid == 0) {
         close(1);
         ui_write_frame("abc", 3);
+        ui_show_help();                 /* dropped, not queued forever */
         exit(0);
     }
     int st = reap_or_kill(pid, 0);
@@ -662,6 +682,152 @@ TEST(ui_show_help_and_clear_write_paths) {
         ASSERT_EQ(strncmp(buf, "\x1b[0m", 4) == 0, !nc);
         ASSERT_EQ(has_sgr(buf), !nc);
     }
+}
+
+/* A full stdout, a child that runs `steps` on it, and the bytes that
+   arrive once there is room. The child tells when the output is still
+   full, waits for the go, then goes on like the audio loop: draw unless
+   help is up, look for a key. */
+static size_t on_a_full_stdout(void (*before)(void), void (*steps)(void),
+                               char *buf, size_t cap, int *status) {
+    int p[2], done[2], go[2];
+    char c;
+    size_t got = 0;
+    *status = -1;
+    if (pipe(p) || pipe(done) || pipe(go)) return 0;
+    fflush(stdout);
+    fflush(stderr);
+    pid_t pid = fork();
+    if (pid < 0) return 0;
+    if (pid == 0) {
+        dup2(open("/dev/null", O_RDONLY), 0);
+        dup2(p[1], 1);
+        close(p[0]);
+        close(p[1]);
+        close(done[0]);
+        close(go[1]);
+        setenv("NO_COLOR", "1", 1);
+        settle();
+        if (before) before();
+        fcntl(1, F_SETFL, O_NONBLOCK);
+        while (write(1, "\x01", 1) == 1) {}
+        steps();
+        if (write(done[1], "d", 1) != 1 || read(go[0], &c, 1) != 1) exit(6);
+        for (int i = 0; i < 100; i++) {
+            struct timespec ms1 = { 0, 1000000 };
+            if (!ui_help_visible()) ui_draw_portrait(sig, BUFFER_FRAMES, 0);
+            while (ui_term_read_key(&c)) {}
+            nanosleep(&ms1, NULL);
+        }
+        exit(0);
+    }
+    close(p[1]);
+    close(done[1]);
+    struct pollfd fin = { done[0], POLLIN, 0 };
+    if (poll(&fin, 1, 30000) <= 0 || read(done[0], &c, 1) != 1)
+        kill(pid, SIGKILL);
+    /* Take the filling out before the go: from then on there is room. */
+    fcntl(p[0], F_SETFL, O_NONBLOCK);
+    while (read(p[0], buf, cap) > 0) {}
+    /* go[0] is still open here, so this cannot raise SIGPIPE */
+    (void)!write(go[1], "g", 1);
+    struct pollfd in = { p[0], POLLIN, 0 };
+    while (got < cap - 1 && poll(&in, 1, 30000) > 0) {
+        ssize_t k = read(p[0], buf + got, cap - 1 - got);
+        if (k <= 0) break;
+        got += (size_t)k;
+    }
+    buf[got] = '\0';
+    close(p[0]);
+    close(done[0]);
+    close(go[0]);
+    close(go[1]);
+    *status = reap_or_kill(pid, 0);
+    return got;
+}
+
+static void open_help(void) {
+    ui_set_help_visible(1);
+    ui_show_help();
+}
+
+static void open_help_five_times(void) {
+    long best = 1000000000L;
+    for (int i = 0; i < 5; i++) {
+        long t = now_ns();
+        open_help();
+        t = now_ns() - t;
+        if (t < best) best = t;
+    }
+    if (best > 4000000L) exit(5);   /* it held up the audio loop */
+}
+
+static void close_help_and_draw(void) {
+    ui_set_help_visible(0);
+    ui_clear_screen();
+    for (int i = 0; i < 3; i++) ui_draw_portrait(sig, BUFFER_FRAMES, 0);
+}
+
+/* Nothing repaints the overlay, so all of it must arrive once there is
+   room, and asking for it must not wait for that. */
+TEST(help_arrives_whole_after_a_full_stdout) {
+    static char buf[1 << 18];
+    static char want[4096];
+    int st;
+    size_t got = on_a_full_stdout(NULL, open_help_five_times,
+                                  buf, sizeof buf, &st);
+    ASSERT_TRUE(WIFEXITED(st));
+    ASSERT_EQ(WEXITSTATUS(st), 0);
+    test_init_synth();
+    int n = ui_build_help_overlay(want);
+    ASSERT_EQ(got, n);
+    ASSERT_TRUE(got == (size_t)n && memcmp(buf, want, got) == 0);
+}
+
+/* The same when the terminal takes it in small pieces. */
+TEST(help_arrives_whole_in_small_pieces) {
+    static char buf[1 << 16];
+    static char want[4096];
+    char out[] = "/tmp/stretto_ui_p_XXXXXX";
+    int fd = mkstemp(out);
+    fflush(stdout);
+    fflush(stderr);
+    pid_t pid = fork();
+    ASSERT_TRUE(pid >= 0);
+    if (pid < 0) return;   /* never reach reap/kill paths with pid -1 */
+    if (pid == 0) {
+        char c;
+        dup2(open("/dev/null", O_RDONLY), 0);
+        dup2(fd, 1);
+        setenv("NO_COLOR", "1", 1);
+        test_init_synth();
+        most_per_write = 100;
+        open_help();
+        for (int i = 0; i < 20; i++) ui_term_read_key(&c);
+        exit(0);
+    }
+    int st = reap_or_kill(pid, 0);
+    ASSERT_TRUE(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    slurp(out, buf, sizeof buf);
+    close(fd);
+    unlink(out);
+    test_init_synth();
+    want[ui_build_help_overlay(want)] = '\0';
+    ASSERT_TRUE(strcmp(buf, want) == 0);
+}
+
+/* A cut frame does not reach the lower rows, so the clear that takes the
+   help away must arrive, and before any frame. */
+TEST(closing_help_on_a_full_stdout_clears_it) {
+    static char buf[1 << 18];
+    int st;
+    size_t got = on_a_full_stdout(open_help, close_help_and_draw,
+                                  buf, sizeof buf, &st);
+    ASSERT_TRUE(WIFEXITED(st));
+    ASSERT_EQ(WEXITSTATUS(st), 0);
+    ASSERT_TRUE(got > 100);
+    ASSERT_TRUE(strncmp(buf, "\x1b[H\x1b[2J\x1b[H\x1b[?25l", 16) == 0);
+    ASSERT_TRUE(strstr(buf, "stretto keys") == NULL);
 }
 
 TEST(ui_term_read_key_pipe_and_eof) {
@@ -836,6 +1002,43 @@ TEST(ui_sigtstp_stop_and_resume) {
         waitpid(pid, &st, 0);
         ASSERT_TRUE(0);
     }
+}
+
+/* The shell writes over the help while the program is stopped. */
+TEST(help_is_sent_again_after_ctrl_z) {
+    static char buf[1 << 14];
+    char out[] = "/tmp/stretto_ui_z_XXXXXX";
+    int fd = mkstemp(out);
+    fflush(stdout);
+    fflush(stderr);
+    pid_t pid = fork();
+    ASSERT_TRUE(pid >= 0);
+    if (pid < 0) return;   /* never reach reap/kill paths with pid -1 */
+    if (pid == 0) {
+        char c;
+        setpgid(0, 0);     /* see ui_sigtstp_stop_and_resume */
+        dup2(open("/dev/null", O_RDONLY), 0);
+        dup2(fd, 1);
+        test_init_synth();
+        ui_install_signal_handlers();
+        open_help();
+        raise(SIGTSTP);
+        ui_term_read_key(&c);
+        exit(0);
+    }
+    int st = reap_or_kill(pid, WUNTRACED);
+    if (WIFSTOPPED(st)) {
+        kill(pid, SIGCONT);
+        st = reap_or_kill(pid, 0);
+    }
+    ASSERT_TRUE(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    slurp(out, buf, sizeof buf);
+    close(fd);
+    unlink(out);
+    char *first = strstr(buf, "(any key dismisses)");
+    ASSERT_TRUE(first != NULL);
+    ASSERT_TRUE(first != NULL &&
+                strstr(first + 1, "(any key dismisses)") != NULL);
 }
 
 int main(void) {

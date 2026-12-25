@@ -295,8 +295,67 @@ if not probe_raw(slave): die("TSTP-PTY-NOT-RERAW-AFTER-FG", child)
 if not fd0_nonblock(pid): die("TSTP-PTY-NO-NONBLOCK-AFTER-FG", child)
 if not nonblock(pid, 1): die("TSTP-PTY-STDOUT-BLOCKS-AFTER-FG", child)
 
-# clean quit from the resumed session, with the terminal paused (Ctrl-S)
-# and then continued (Ctrl-Q): nothing may be lost
+# Help on a full terminal: nobody reads for a second, so the PTY fills
+# up; then it is read a little at a time. All of the overlay must come:
+# the same lines as when it is read at once. (Only their first columns
+# are compared, the values can change while it plays.)
+CLEAR = b"\x1b[H\x1b[2J"
+FRAME = b"\x1b[H\x1b[?25l"
+def overlay(b):
+    at = b.rfind(CLEAR + b"  stretto keys")
+    end = b.find(b"(any key dismisses)", at)
+    if at < 0 or end < 0: return None
+    return [line[:26] for line in b[at:end].split(b"\r\n")]
+
+def slowly(seconds):
+    import select
+    out = b""
+    end = time.time() + seconds
+    while time.time() < end:
+        if select.select([master], [], [], 0.02)[0]:
+            out += os.read(master, 64)
+        time.sleep(0.0005)
+    return out
+
+os.write(master, b"?")
+time.sleep(0.5)
+want = overlay(drain())
+if not want or len(want) < 18: die("TSTP-PTY-NO-HELP", child)
+os.write(master, b"?")
+time.sleep(1.5)
+os.write(master, b"?")
+time.sleep(0.5)
+if overlay(slowly(1.5)) != want: die("TSTP-PTY-HELP-CUT", child)
+
+# Close it while the terminal is paused: the clear must still come, and
+# before any frame.
+drain()
+os.write(master, b"\x13")
+time.sleep(0.3)
+os.write(master, b"?")
+time.sleep(0.5)
+os.write(master, b"\x11")
+time.sleep(0.5)
+seen = drain()
+if not 0 <= seen.find(CLEAR) < seen.find(FRAME):
+    die("TSTP-PTY-HELP-NOT-CLEARED", child)
+
+# Ctrl-Z with help open: the shell writes over it, so fg shows it again
+os.write(master, b"?")
+time.sleep(0.5); drain()
+os.write(master, b"\x1a")
+time.sleep(1); drain()
+os.write(master, b"fg\n")
+time.sleep(1)
+if b"(any key dismisses)" not in drain(): die("TSTP-PTY-NO-HELP-AFTER-FG", child)
+os.write(master, b"?")
+time.sleep(0.5); drain()
+
+# clean quit from the resumed session with help open, the terminal
+# paused (Ctrl-S) and then continued (Ctrl-Q): nothing may be lost, and
+# nothing of the help may stay
+os.write(master, b"?")
+time.sleep(0.5); drain()
 os.write(master, b"\x13")
 time.sleep(0.5)
 os.write(master, b"q")
@@ -310,6 +369,8 @@ pid, st = synth_state()
 if pid is not None: die("TSTP-PTY-STILL-RUNNING-AFTER-Q", child)
 if fd0_nonblock(child): die("TSTP-PTY-NONBLOCK-LEAKED-TO-SHELL", child)
 if b"resume with: --seed" not in tail: die("TSTP-PTY-RESUME-LINE-LOST", child)
+if not 0 <= tail.find(CLEAR) < tail.find(b"\x1b[?25h"):
+    die("TSTP-PTY-HELP-LEFT-AFTER-Q", child)
 if os.environ.get("NO_COLOR"):
     if b"\x1b[?25h" not in tail: die("TSTP-PTY-NO-CURSOR-RESTORE", child)
     if re.search(rb"\x1b\[[0-9;]*m", tail):
