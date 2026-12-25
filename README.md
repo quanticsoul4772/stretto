@@ -8,7 +8,7 @@ A generative music synthesizer. Plays live on Linux (PulseAudio/PipeWire) or Win
 | Linux `synth.packed` (UPX) | ~31 KB | 34 KB |
 | Windows `stretto.exe` (stripped + UPX) | ~45 KB | 48 KB |
 
-Measured 2026-12-24 (local build): 56 696 B stripped, 32 052 B packed, 46 080 B Windows packed. The authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads.
+Measured 2026-12-25 (local build): 56 704 B stripped, 32 188 B packed, 46 080 B Windows packed. The authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads.
 
 ## Install
 
@@ -79,7 +79,7 @@ Needs `gcc-mingw-w64-x86-64` and `upx`. The packed `.exe` is a single-file nativ
 make pack
 ```
 
-Produces `synth.packed` (~31 KB, within the 34 KB cap — 2 764 B of headroom as of 2026-12-24).
+Produces `synth.packed` (~31 KB, within the 34 KB cap — 2 628 B of headroom as of 2026-12-25).
 
 ### Install from source
 
@@ -322,7 +322,7 @@ See `ARCHITECTURE.md` for the detailed walkthrough.
 make test            # CLI contract + bit-exact regression (16 s seed-0 sha256)
                      # + Constitution<->Makefile bridge/amend + size-gate
                      # fixture regression suites
-make test-unit       # 261 unit tests across all pure-synth modules + keys + MIDI + resume
+make test-unit       # 265 unit tests across all pure-synth modules + keys + MIDI + resume
 make test-multiseed  # renders 4 seeds, checks determinism + audio bounds + golden
 make test-smoke      # terminal restored on exit; with audio: ./synth for 2 s + PTY checks
 make coverage        # rebuilds with -fprofile-arcs -ftest-coverage and prints
@@ -383,7 +383,7 @@ The spec-kit artifacts (spec, plan, research, tasks, quickstart) live under `spe
 | `tests/test_bitexact.sh` | Renders twice with `--seed 0`, sha256-compares, validates against golden |
 | `tests/test_multi_seed.sh` | Renders 4 seeds; determinism + audio bounds + golden hashes |
 | `tests/test_smoke_live.sh` | Live-mode smoke + PTY terminal-restore checks + MIDI wildcard smoke |
-| `tests/unit/test_*.c` | 261 unit tests across arena, effects, voice, gen, lsystem, chord_progression, section, density, motif, mixer, wav, keys, midi, resume, main, ui |
+| `tests/unit/test_*.c` | 265 unit tests across arena, effects, voice, gen, lsystem, chord_progression, section, density, motif, mixer, wav, keys, midi, resume, main, ui |
 | `golden/` | Reference hashes for the bit-exact regressions |
 | `.github/workflows/ci.yml` | CI: build, all tests, Windows cross-compile, coverage gates, size gate |
 | `.github/workflows/release.yml` | Tag-triggered release: full gates, installer drift gate, publishes checksummed binaries + `stretto.1` |

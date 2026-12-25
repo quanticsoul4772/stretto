@@ -209,15 +209,46 @@ int ui_term_get_size(unsigned int *w, unsigned int *h) {
     return 1;
 }
 
+static int text_waiting(void);
+
 int ui_term_read_key(char *out) {
     /* Without raw mode this read would wait for a whole line, and the
        sound would wait with it. */
     if (no_ui_flag) return 0;
+    (void)text_waiting();       /* no frames are drawn while help is up */
     return (read(0, out, 1) == 1) ? 1 : 0;
 }
 
+/* The help overlay or the clear that takes it away. Nothing repaints
+   either, so on a full terminal the rest stays here and goes out bit by
+   bit: every pass of the audio loop tries once and never waits. Newer
+   text replaces older; both start at the top of a cleared screen. */
+static const char *text_buf = "";
+static int text_len = 0;
+static int text_off = 0;
+static volatile sig_atomic_t text_restart = 0;  /* back from Ctrl-Z */
+
+static int text_waiting(void) {
+    if (text_restart) {
+        text_restart = 0;
+        text_off = 0;
+    }
+    while (text_off < text_len) {
+        int w = (int)write(1, text_buf + text_off,
+                           (size_t)(text_len - text_off));
+        if (w > 0) text_off += w;
+        else if (w < 0 && errno == EAGAIN) return 1;
+        else if (w == 0 || errno != EINTR) text_off = text_len;
+    }
+    return 0;
+}
+
+/* buf must stay as it is until the next call. */
 static void term_text(const char *buf, int len) {
-    ui_write_frame(buf, len);
+    text_buf = buf;
+    text_len = len;
+    text_off = 0;
+    (void)text_waiting();
 }
 
 /* One exit path for the four raw-mode syscall failures: each inline
@@ -270,6 +301,12 @@ void ui_term_restore_mode(void) {
     /* O_NONBLOCK lives on the open file description shared with the
        parent shell; without the F_SETFL inside sig_term_restore every
        live session handed the shell back a nonblocking stdin. */
+    if (termios_saved) {
+        /* Quitting closes the help: if its clear is still queued, wait
+           for it. The sound has ended by now. */
+        fcntl(1, F_SETFL, saved_out_flags);
+        (void)text_waiting();
+    }
     sig_term_restore();
     termios_saved = 0;
 }
@@ -342,8 +379,10 @@ static void sig_suspend_and_resume(int sig) {
         fcntl(0, F_SETFL, saved_fcntl_flags | O_NONBLOCK);
         fcntl(1, F_SETFL, saved_out_flags | O_NONBLOCK);
     }
-    /* No redraw needed: the UI loop repaints every frame. The kernel
+    /* Frames repaint themselves; the help overlay or its clear is sent
+       again from the start, over what the shell wrote. The kernel
        re-blocks SIGTSTP on handler return per the entry mask. */
+    text_restart = 1;
 }
 
 void ui_install_signal_handlers(void) {
@@ -490,6 +529,9 @@ int ui_term_read_key(char *out) {
     LeaveCriticalSection(&con_lock);
     return got;
 }
+
+/* The console thread sends all of it, before any later frame. */
+static int text_waiting(void) { return 0; }
 
 static void term_text(const char *buf, int len) {
     if (!con_thread) { con_write(buf, len); return; }
@@ -1144,7 +1186,7 @@ void ui_draw_portrait(int16_t *buf, uint32_t frames, int late) {
        above the square. */
     char *out = frame_buf();
     int p = ui_build_frame(out, buf, frames, tw, th, term_utf8());
-    if (late) return;
+    if (late || text_waiting()) return;     /* text goes first */
     if (no_color_enabled()) p = ui_strip_sgr(out, p);
     ui_write_frame(out, p);
 }

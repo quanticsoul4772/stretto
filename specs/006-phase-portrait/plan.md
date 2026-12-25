@@ -49,7 +49,7 @@ Filter accumulator; 220 samples of history plus one buffer of filtered samples; 
 - NO_COLOR keeps using ui_strip_sgr. Restore mode resets the colour, except with NO_COLOR.
 
 ### The sound never waits for the display
-- Linux: raw mode makes stdin and stdout non-blocking. One deadline of 8 ms covers the whole frame, however little the terminal takes at a time; then the rest is dropped.
+- Linux: raw mode makes stdin and stdout non-blocking. One deadline of 8 ms covers the whole frame, however little the terminal takes at a time; then the rest is dropped. The help overlay and the clear that takes it away are not dropped, because nothing repaints them: they stay queued, every pass of the audio loop sends what fits without waiting, and frames wait until all of it is out. After Ctrl-Z they are sent again from the start. Quitting waits until the clear is out; the sound has ended by then.
 - Windows: a console thread in ui.c makes every console call in raw mode: frames, help overlay, clearing, keys, window size. The audio loop posts and collects under a critical section that is never held during a console call. A waiting frame is replaced by a newer one. Restore mode ends the thread first, and also runs on Ctrl+Break and when the window closes.
 - Headless mode on Linux reads no keys. On Windows it still does: with nothing drawn, that check took at most 1.2 ms, also with text selected for 5 s (no gaps).
 - A clean quit on Linux restores the terminal before it prints the resume line.
@@ -59,7 +59,7 @@ Filter accumulator; 220 samples of history plus one buffer of filtered samples; 
 ui.c, ui.h, audio_winmm.c (call line only), audio_pulse.c (call line; restore before the resume line), main.c (--help), tests/unit/test_ui.c, tests/test_smoke_live.sh, scripts/windows_smoke.py, README.md, ARCHITECTURE.md, CHANGELOG.md, stretto.1, scripts/windows-smoke.md, scripts/midi-smoke.md, scripts/release-runbook.md, .specify/feature.json; comments only in Makefile and .github/workflows/ci.yml.
 
 ## Tests
-Silence; full-scale input; braille bytes; ASCII fallback; NO_COLOR; 1 and 2 row terminals; 120 columns x very tall with guard bytes past UI_FRAME_CAP; trail fade; zoom floor and decay; UTF-8 environment test; wait capped on a full and on a slow output; late frame. Help overlay after a colour; no key reading in headless mode; closed output; version in the panel. In tests/test_smoke_live.sh: colour reset on exit, with and without NO_COLOR (no audio needed), non-blocking stdout, and quitting while paused. In scripts/windows_smoke.py: help overlay.
+Silence; full-scale input; braille bytes; ASCII fallback; NO_COLOR; 1 and 2 row terminals; 120 columns x very tall with guard bytes past UI_FRAME_CAP; trail fade; zoom floor and decay; UTF-8 environment test; wait capped on a full and on a slow output; late frame. Help overlay after a colour, and whole after a full output and in small pieces; clear after closing it on a full output; no key reading in headless mode; closed output; version in the panel. In tests/test_smoke_live.sh: colour reset on exit, with and without NO_COLOR (no audio needed), non-blocking stdout, quitting while paused with help open, help on a full terminal that is then read slowly, and help after Ctrl-Z. In scripts/windows_smoke.py: help overlay.
 
 ## Measuring the exit criteria
 A program in the scratchpad includes ui.c and feeds it 60 s renders of seeds 1, 7, 42, 1234.
@@ -116,7 +116,7 @@ The console thread was not one of the user's choices. It was added while meeting
 - At floor 256, seed 7 lit a median 55.6% of portrait rows; at 64 it lights 61.1%.
 - The unpacked Windows exe grew from 127 488 to 402 944 bytes, in `.data` (apparently the new zero-filled arrays, among them two frame buffers). Packed it is 46 080 of 49 152 bytes.
 - A classic console showed the braille dots, and had code page 437 and its input mode again after quitting.
-- The partial-write fix moved the Linux data segment to a new page (3 312 B of headroom now).
+- The partial-write fix moved the Linux data segment to a new page (3 120 B of headroom now).
 - On Windows the key check waits for the console as long as a write does: up to 121 ms. A write and a key check together outlast the audio queue.
 - `--no-ui` typed at a Linux terminal stopped the sound: the key check waited for a whole line. Present before this change, fixed here.
 - In tests/test_smoke_live.sh, checks A and B sent stdout to /dev/null, so the synth ran headless and they tested nothing. They now use /dev/tty.
@@ -126,20 +126,19 @@ The console thread was not one of the user's choices. It was added while meeting
 
 - Linux: on a terminal too slow for whole frames the lower rows update late or not at all.
 - Linux: Ctrl-Z that lands between two writes of one frame can leave one garbled frame on return. During the wait itself the frame is dropped. Found by reading the code; not tested.
-- Linux: on a full terminal the help overlay can be cut short: it gets the same 8 ms as a frame, and nothing repaints it. Found by reading the code; not tested.
 - Linux: quitting while the terminal is paused waits until it goes on, as with the old display. The sound has ended by then.
 - Windows: a busy classic console shows fewer frames than are built (table below). scripts/windows_smoke.py does not check speed.
 
-## Measured exit criteria (2026-12-24, local build)
+## Measured exit criteria (2026-12-24 and 25, local builds)
 
-SC-003 and SC-004 were measured before the display was separated from the sound, which did not change the drawing code.
+SC-003 was measured before the display was separated from the sound, which did not change the drawing code.
 
 - SC-001: golden and multi-seed tests pass; no golden changed.
-- SC-002: Windows packed 46 080 of 49 152 B; Linux packed 32 052 of 34 816 B; Linux stripped 56 696 of 57 344 B.
+- SC-002: Windows packed 46 080 of 49 152 B; Linux packed 32 188 of 34 816 B; Linux stripped 56 704 of 57 344 B.
 - SC-003 (80x24, 60 s), seeds 1, 7, 42, 1234: median rows lit 66.7, 61.1, 61.1, 66.7%; 10th percentile 44.4, 44.4, 33.3, 44.4%; zoom change p95 5.41, 2.63, 5.60, 2.97%.
-- SC-004: not met at the maximum. Linux build, 120 columns and 10 000 rows: p99 at most 0.312 ms, single frames up to 5.5 ms, at different frames on each run. Windows build: only frames without trails were timed; some took 2 to 19 ms between console writes.
+- SC-004: not met at the maximum elapsed time when the computer is busy. Back to back, every frame can be drawn in at most 0.23 ms, and the longer draws are other work interrupting it. At the real pace on Windows two draws of 4.5 and 4.7 ms are not explained (see Draw time).
 - SC-005: test passes at 120 columns and 10 000 rows.
-- SC-006: test_ui 29/29, 261 unit tests in all; ui.c coverage 93.08% of 448 lines (gate 92). Zig coverage not run (no kcov); no Zig file changed. Skipped here: live MIDI smoke (no snd-seq-dummy), zsh completion check (no zsh).
+- SC-006: test_ui 33/33, 265 unit tests in all; ui.c coverage 92.93% of 467 lines (gate 92). Zig coverage not run (no kcov); no Zig file changed. Skipped here: live MIDI smoke (no snd-seq-dummy), zsh completion check (no zsh).
 - SC-007: Linux and Windows builds pass; their audio output matches byte for byte.
 - SC-008: README, ARCHITECTURE and CHANGELOG describe the new display.
 - SC-009: met; see the next section.
@@ -169,6 +168,16 @@ Seed 7, 60 s of music, real playback, classic Windows console. The first two run
 - With the console thread the audio loop spent at most 4.2 ms on a frame, while single console writes took up to 185 ms (4 964 ms with text selected).
 - These counts are not a hearing test, and native Linux terminals were not timed.
 
+Linux build through WSL again, with the queued help overlay (2026-12-25): 60 s each on a pseudo-terminal.
+
+| Linux | underflows | frames cut of those sent |
+|---|---|---|
+| 120x40, read at once, two runs | 0, 0 | 0, 0 of 2 812 |
+| 189x51, read at once, two runs | 0, 0 | 0, 0 of 2 812 |
+| 189x51, read at 150 KB/s | 0 | 2 157 of 2 812 |
+| 120x40, Ctrl-S for 5 s | 0 | 234 of 2 812 |
+| 189x51, read at 150 KB/s, help opened and closed five times | 0 | 778 of 1 671; the overlay arrived whole all five times |
+
 Windows Terminal 1.25, shipped code, seed 7, 60 s, two runs each (2026-12-25). Maximized was 148x43 with the font in use.
 
 | Windows Terminal | gaps | frames written of 2 812 | longest write |
@@ -179,6 +188,28 @@ Windows Terminal 1.25, shipped code, seed 7, 60 s, two runs each (2026-12-25). M
 - Frames written are those handed to Windows Terminal; how many it painted was not measured.
 - With text selected for 5 s (selection confirmed at the start and the end) there were no gaps, and all 650 frames were written.
 - `?` opened and closed the help overlay. `q` ended the program in 0.4 s with exit code 0 and printed the resume line. Ctrl+Break ended it too. Code page 437 was back after both.
+
+## Draw time (2026-12-25)
+
+Every draw timed twice, elapsed and CPU time of its thread, without the write: 120 columns, 10 000 rows, trails built up, release flags. The same 2 812 frames were drawn in ten passes, so a frame that is slow because of the code would be slow in every pass. As a control, a fixed piece of arithmetic of 0.2 to 0.3 ms was timed after each draw. Run once on a busy computer and once on a quieter one.
+
+| | slowest frame, best of ten passes | draws over 1 ms, of 28 120 | the same for the control |
+|---|---|---|---|
+| Linux (WSL), noise, busy | 0.17 ms | 793, up to 27 ms | 970, up to 12 ms |
+| Linux (WSL), music, busy | 0.21 ms | 785, up to 12 ms | 1 368, up to 12 ms |
+| Windows, noise, busy | 0.23 ms | 162, up to 31 ms | 243, up to 28 ms |
+| Windows, music, busy | 0.22 ms | 64, up to 32 ms | 161, up to 33 ms |
+| Linux (WSL), noise, quieter | 0.14 ms | 0, longest 0.81 ms | 4, up to 2.9 ms |
+| Linux (WSL), music, quieter | 0.13 ms | 2, up to 1.2 ms | 8, up to 2.1 ms |
+| Windows, noise, quieter | 0.15 ms | 0, longest 0.55 ms | 2, up to 1.5 ms |
+| Windows, music, quieter | 0.13 ms | 0, longest 0.46 ms | 0, longest 0.71 ms |
+
+- In these runs the long draws are interruptions, not the drawing code: they come and go with the load, arithmetic that draws nothing is hit at least as often, and no frame was over 1 ms in more than 3 of ten passes.
+- Windows counts CPU time only while the thread runs: the 31 ms draw used 0.26 ms. In the busy runs 2 of 56 240 draws used more than 1 ms of CPU, up to 3.4 ms; in the quieter ones none did.
+- WSL is a virtual machine. When Windows interrupts it, Linux still counts the time as CPU time, so there the control is what tells the two apart.
+- At the real pace, one noise frame every 21 ms: Linux, 4 runs, none of 11 248 draws over 1 ms, longest 0.76 ms. Windows, 8 runs, 96 of 22 496 over 1 ms, 90 of them in one busy run, longest 56 ms.
+- Not explained: two of those 96 Windows draws also counted as CPU time, 4.5 and 4.7 ms. It did not happen again in ten later runs, four of them at the real pace, and back to back every frame was drawn in at most 0.23 ms.
+- The drawing code was not changed.
 
 ## Terminal write time
 
