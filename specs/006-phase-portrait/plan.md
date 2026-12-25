@@ -177,8 +177,8 @@ Windows Terminal 1.25, shipped code, seed 7, 60 s, two runs each (2026-12-25). M
 | 148x43 (maximized) | 0, 0 | 2 812, 2 812 | 1.1, 2.7 ms |
 
 - Frames written are those handed to Windows Terminal; how many it painted was not measured.
-- With the mouse button held for 5 s after a drag there were no gaps and all 800 frames were written. That text was highlighted was not confirmed.
-- `?` opened the help overlay. Ctrl+Break ended the program and restored code page 437. Closing the help and quitting with `q` were not confirmed there; scripts/windows_smoke.py covers both in a pseudo-console.
+- With text selected for 5 s (selection confirmed at the start and the end) there were no gaps, and all 650 frames were written.
+- `?` opened and closed the help overlay. `q` ended the program in 0.4 s with exit code 0 and printed the resume line. Ctrl+Break ended it too. Code page 437 was back after both.
 
 ## Terminal write time
 
