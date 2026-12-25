@@ -10,9 +10,10 @@ cross-platform hash check goes live:
 
 Spawn rule (see the runbook, learned twice): EVERY synth spawn here has
 a hard deadline, and is stopped through its own handle or process id, so
-that a stretto.exe the operator is playing is left alone: no stretto.exe
-survives this script on any path - a leaked process is audible sound in
-the operator's room, not silent debris.
+that a stretto.exe the operator is playing is left alone. The script also
+runs inside a job object that ends with it (tie_to_this_script), so no
+stretto.exe it started survives it, killed or interrupted included - a
+leaked process is audible sound in the operator's room, not silent debris.
 
 pywinpty (pip install pywinpty) enables the real-console checks (6, 7);
 without it they SKIP.
@@ -59,6 +60,30 @@ def sha256(path):
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 NO_WINDOW = 0x08000000
 NEW_GROUP = 0x00000200
+
+
+class JOBLIMITS(ctypes.Structure):      # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    _fields_ = [("times", ctypes.c_int64 * 2), ("flags", wt.DWORD),
+                ("workset", ctypes.c_size_t * 2), ("active", wt.DWORD),
+                ("affinity", ctypes.c_size_t), ("classes", wt.DWORD * 2),
+                ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
+
+
+def tie_to_this_script():
+    """Put this process into a job that kills its members when the last
+    handle to it closes. Everything started from here on belongs to the
+    job, helpers and their children included, and only this process
+    holds a handle. Windows closes that when the process ends, whatever
+    ended it."""
+    k32.CreateJobObjectW.restype = wt.HANDLE
+    k32.GetCurrentProcess.restype = wt.HANDLE
+    job = wt.HANDLE(k32.CreateJobObjectW(None, None))
+    limits = JOBLIMITS(flags=0x2000)            # KILL_ON_JOB_CLOSE
+    if not (job and k32.SetInformationJobObject(
+                job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+            and k32.AssignProcessToJobObject(
+                job, wt.HANDLE(k32.GetCurrentProcess()))):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def declare():
@@ -469,6 +494,7 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--overlap-child"]:
         overlap_child(sys.argv[2])
         sys.exit(0)
+    tie_to_this_script()
     rc = main()
     print("PASS" if rc == 0 else "FAIL")
     sys.exit(rc)

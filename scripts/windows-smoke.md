@@ -19,7 +19,8 @@ automated checks passed; findings recorded per section below.
 
 The synth is a **live audio** program: a leaked process is not silent
 CI debris, it is sound in the operator's room. Every spawn in every
-harness gets a hard deadline and cleanup that runs on every path:
+harness gets a hard deadline, and cleanup that works however the harness
+ends, killed included.
 
 Stop only the process you started, through its handle or its id, never
 by name: the operator may be playing another `stretto.exe`.
@@ -29,9 +30,10 @@ taskkill //F //PID <pid>          # Git Bash
 taskkill /F /PID <pid>            # cmd / PowerShell
 ```
 
-`scripts/windows_smoke.py` enforces this with per-phase timeouts and
-stops each process it started. Do not write a synth-spawning check
-without both.
+`scripts/windows_smoke.py` enforces this with per-phase timeouts, stops
+each process it started, and runs inside a job object that Windows ends
+together with the script. Do not write a synth-spawning check without a
+deadline and a cleanup like these.
 
 ## 1. Build
 
