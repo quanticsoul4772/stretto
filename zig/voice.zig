@@ -866,7 +866,9 @@ export fn voice_pool_trigger_midi(note: u8, velocity: u8, channel: u8) void {
         chosen = 0;
         i = 1;
         while (i < N_VOICES) : (i += 1) {
-            if (trigger_stamp[i] < trigger_stamp[@intCast(chosen)]) chosen = @intCast(i);
+            // By age, so that it stays right when the counter wraps.
+            const age = trigger_count -% trigger_stamp[i];
+            if (age > trigger_count -% trigger_stamp[@intCast(chosen)]) chosen = @intCast(i);
         }
     }
 

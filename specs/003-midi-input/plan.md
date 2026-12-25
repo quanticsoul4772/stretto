@@ -24,7 +24,7 @@ Add USB-MIDI keyboard input as a first-class control surface for the live synth,
 **Testing**:
 - `tests/unit/test_midi.c` (new; per-file coverage gate ≥90% per FR-054)
 - `tests/unit/test_keys.c` (unchanged; gates **SC-007** that `--midi` doesn't break live keystroke handling — both code paths share `keys_dispatch`-style state updates and the existing test verifies the keys path is unaffected by the new MIDI entries; **M3 fix**: explicitly enumerated in plan because the analyze pass flagged SC-007's coverage as a missing reference here)
-- `tests/test_smoke_live.sh` extended with a virtual-MIDI-loopback step on Linux (snd-seq-dummy + `amidi` send; auto-skip if libasound or loopback unavailable — mirrors the existing PulseAudio auto-skip pattern)
+- `tests/test_smoke_live.sh` extended with a virtual-MIDI-loopback step on Linux (as built: `tests/midi_live.py` sends the note itself, `amidi` cannot; skipped where the loopback is missing, except in CI, which runs it in a virtual machine)
 - `tests/test_bitexact.sh` (existing) gates `--no-midi` byte-identity per FR-053
 - `tests/test_multi_seed.sh` (existing) catches multi-seed drift
 
@@ -39,8 +39,8 @@ Add USB-MIDI keyboard input as a first-class control surface for the live synth,
 
 **Constraints**:
 - ≤48 KB UPX-packed Windows .exe (Constitution I hard limit; current 32 KB packed; budget 16 KB headroom)
-- ≤30 KB UPX-packed Linux binary (Constitution I; added 2026-07-08 per v1.2.0 amendment; `Makefile size` warns above PACK_TARGET = 30720 per Makefile; closes the implicit-cap loophole pre-#121 Makefile `PACK_TARGET = 12288` was half of reality vs. the ~25 KB measured post-#117)
-- ≤50 KB stripped Linux binary (Constitution I; bumped 2026-07-08 from prior ≤24 KB soft target per v1.1.0; `Makefile size` warns above STRIP_TARGET = 51200 per Makefile; principled ~19 KB cost of 003 MIDI-input chain is the documented reason for the raise)
+- ≤34 KB UPX-packed Linux binary (Constitution I v1.4.0, PACK_TARGET = 34816; it was ≤30 KB from 2026-07-08, v1.2.0; CI enforces it; closes the implicit-cap loophole pre-#121 Makefile `PACK_TARGET = 12288` was half of reality vs. the ~25 KB measured post-#117)
+- ≤56 KB stripped Linux binary (Constitution I v1.4.0, STRIP_TARGET = 57344; it was ≤50 KB from 2026-07-08 and ≤24 KB before; CI enforces it; principled ~19 KB cost of 003 MIDI-input chain is the documented reason for the raise)
 - No `malloc` (Constitution Memory model; 256-event ring buffer from arena)
 - No `time()` in any audio or MIDI path (Constitution III v1.0.1; FR-042)
 - C99 dialect; gcc `__atomic_*` built-ins for SPSC ring buffer head pointer (C99-compatible gcc extension)
@@ -108,7 +108,7 @@ voice.c                       # voice_pool_trigger_midi: non-role-scoped voice a
 mixer.c                       # At the start of render_chunk, call audio_midi_drain() to dispatch queued events
 Makefile                      # OBJS += audio_midi_linux.o; WIN_OBJS += audio_midi_winmm.win.o; synth link adds -lasound; synth_cov link adds -lasound; COV_SRCS_INTERACTIVE += audio_midi_linux.c
 CLAUDE.md                     # Agent context pointer updated to reference this plan
-tests/test_smoke_live.sh      # New step: open snd-seq-dummy loopback, send Note On via amidi, verify non-zero audio within 1s; auto-skip if libasound or snd-seq-dummy unavailable
+tests/test_smoke_live.sh      # New step: open snd-seq-dummy loopback, send Note On (tests/midi_live.py), find the note in the audio within 1s
 ```
 
 **Structure Decision**: Single project (Option 1 in the template, which the Constitution implicitly assumes — Stretto is one binary, one Makefile, one coverage flow). No new top-level directory.
@@ -121,7 +121,7 @@ tests/test_smoke_live.sh      # New step: open snd-seq-dummy loopback, send Note
 |-----------|------------|-------------------------------------|
 | (none) | All 10 principles PASS. | — |
 
-The two new runtime dependencies (libasound on Linux, winmm-already-linked on Windows) are not Constitution violations: libasound joins the existing `-lpulse` dynamic-link pattern; winmm is already linked for `waveOut`. The dynamic-link choice keeps the binary within the 48 KB / 50 KB budget (was 24 KB / 48 KB pre-2026-07-08 amendment per Constitution v1.1.0); static linking libasound (~1 MB) would blow the budget.
+The two new runtime dependencies (libasound on Linux, winmm-already-linked on Windows) are not Constitution violations: libasound joins the existing `-lpulse` dynamic-link pattern; winmm is already linked for `waveOut`. The dynamic-link choice keeps the binary within the budgets of Constitution I (48 KB packed on Windows, 56 KB stripped on Linux); static linking libasound (~1 MB) would blow the budget.
 
 ## Amendment history
 

@@ -11,7 +11,8 @@
  * adds 1.
  *
  * Shutdown: audio_midi_linux_close clears g_run and joins the thread,
- * which looks at it at least every 100 ms.
+ * which looks at it at least every 100 ms. Only the tests call it: the
+ * synth just exits, and the kernel closes the sequencer.
  *
  * Unplugging (FR-034): the kernel removes the connection and tells us
  * with PORT_UNSUBSCRIBED (sound/core/seq/seq_ports.c). PORT_EXIT and
@@ -53,9 +54,7 @@ static int        g_subs  = 0;     /* connected devices; the worker's
 /* Last device_index passed in to audio_midi_linux_init. -1 means
  * either "wildcard" or "never initialized". Same value on a
  * subsequent open is a no-op (idempotency); different value
- * triggers close-then-reopen. main.c is expected to call
- * audio_midi_close() between renders but the close-and-rebind
- * defensive path catches tests that don't. */
+ * triggers close-then-reopen. */
 static int        g_current_device_index = -1;
 
 static void *midi_worker(void *arg) {
@@ -118,7 +117,7 @@ static void *midi_worker(void *arg) {
                 }
                 case SND_SEQ_EVENT_PORT_UNSUBSCRIBED:
                     /* Not audio_midi_close(): that would join this very
-                       thread. It is still called on the way out. */
+                       thread. */
                     if (--g_subs > 0) continue;
                     __atomic_store_n(&g_run, 0u, __ATOMIC_RELEASE);
                     return NULL;

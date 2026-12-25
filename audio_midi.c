@@ -44,7 +44,7 @@ static uint16_t g_sustain_mask   = 0;  /* CC#64 pedal state, one bit per MIDI
 typedef struct {
     midi_event_t events[MIDI_QUEUE_CAPACITY];  /* 256 x 4 B = 1024 B */
     uint32_t     head;                          /* producer-write, atomic */
-    uint32_t     tail;                          /* audio-thread-only, plain */
+    uint32_t     tail;                          /* consumer-write, atomic */
 } midi_queue_t;
 
 /* What each controller has changed its parameter by so far. A message
@@ -65,7 +65,7 @@ static midi_queue_t q;  /* BSS-allocated (the 128 KB arena is untouched by MIDI)
  *
  * Scale is signed (int8) so the (V - 64) * scale delta can swing
  * negative within `voice_get_*` clamp ranges. CC#7's +60 scale makes
- * (V-64)*60 reach roughly +/-3780 on V swing 0..127 against the
+ * (V-64)*60 reach -3840..+3780 on V swing 0..127 against the
  * compressor's [8000, 30000] threshold range -- well-matched to the
  * documented ~+/-63 swing on the +/-1-scale CCs against the user's
  * narrower [30, 180] voice_cutoff / [0, 180] voice_resonance clamps. */
@@ -104,8 +104,11 @@ static const struct {
 static void apply_cc(uint8_t cc, uint8_t value) {
     int target = CC_MAP[cc].target;
     int delta  = ((int)value - 64) * CC_MAP[cc].scale - g_cc_applied[cc];
-    if (delta == 0) return;     /* a clamp alone could move the value */
     int before = CC_PARAMS[target].get();
+    /* The cutoff starts at 200, above the 30..180 it can be set to; there
+       "up" would clamp it down to 180. */
+    if (delta == 0 || (target == CC_TARGET_CUTOFF && delta > 0 && before > 180))
+        return;
     CC_PARAMS[target].adjust(delta);
     g_cc_applied[cc] = (int16_t)(g_cc_applied[cc]
                                  + CC_PARAMS[target].get() - before);

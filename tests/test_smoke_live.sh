@@ -25,12 +25,28 @@ cd "$(dirname "$0")/.."
 # fixed /tmp/stretto_* names collide across concurrent checkouts and
 # are plantable by other users on shared machines.
 ST=$(mktemp -d)
+# Ends what is left of this script's own synths, told by this variable in
+# their environment. Never by name: another one may be playing music.
+export STRETTO_SMOKE="$ST"
+kill_ours() {
+    for p in $(pgrep -x synth || true); do
+        if { tr '\0' '\n' < "/proc/$p/environ"; } 2>/dev/null |
+                grep -qxF "STRETTO_SMOKE=$ST"; then
+            kill -9 "$p" 2>/dev/null || true
+        fi
+    done
+}
+
 sink_module=
 cleanup() {
+    kill_ours
     [ -z "$sink_module" ] || pactl unload-module "$sink_module" || true
     rm -rf "$ST"
 }
 trap cleanup EXIT
+trap "exit 130" INT
+trap "exit 143" TERM
+trap "exit 129" HUP
 
 skip() {
     if [ "${STRETTO_REQUIRE_LIVE:-0}" = 1 ]; then
@@ -63,7 +79,7 @@ if [ -x ./synth ] && command -v script >/dev/null 2>&1; then
         *) echo "FAIL: exit with NO_COLOR did not show the cursor"; exit 1 ;;
     esac
 else
-    echo "SKIP: ./synth or script(1) unavailable; restore check skipped"
+    skip "./synth or script(1) unavailable; restore check skipped"
 fi
 
 # Probe PA availability. If pactl can't reach a server within
@@ -189,7 +205,6 @@ EOF
             echo "PASS: SIGTERM terminal restore (exit 143)"
             ;;
         *)
-            pkill -x synth 2>/dev/null || true
             echo "FAIL: SIGTERM left the terminal corrupted, hung, or wrong exit status"
             exit 1
             ;;
@@ -221,7 +236,6 @@ EOF
             echo "PASS: clean-q fcntl + termios restore"
             ;;
         *)
-            pkill -x synth 2>/dev/null || true
             echo "FAIL: clean 'q' quit left O_NONBLOCK set or termios raw"
             exit 1
             ;;
@@ -285,7 +299,8 @@ def fd0_nonblock(pid):
     return nonblock(pid, 0)
 
 def synth_state():
-    p = subprocess.run(["pgrep", "-nx", "synth"], capture_output=True, text=True)
+    p = subprocess.run(["pgrep", "-P", str(child), "-x", "synth"],
+                       capture_output=True, text=True)
     if p.returncode != 0:
         return None, ""
     pid = int(p.stdout.strip())
@@ -294,7 +309,8 @@ def synth_state():
 
 def die(marker, child):
     print(marker)
-    subprocess.run(["pkill", "-9", "-x", "synth"], capture_output=True)
+    pid, _ = synth_state()
+    if pid is not None: os.kill(pid, signal.SIGKILL)
     os.kill(child, signal.SIGKILL)
     sys.exit(1)
 
@@ -450,7 +466,6 @@ PYEOF
                 echo "PASS: SIGTSTP suspend/resume terminal handling (env $nc)"
                 ;;
             *)
-                pkill -x synth 2>/dev/null || true
                 echo "FAIL: SIGTSTP suspend/resume terminal handling (marker above)"
                 exit 1
                 ;;

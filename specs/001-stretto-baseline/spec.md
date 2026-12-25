@@ -152,13 +152,13 @@ While listening, the user adjusts tempo, gate density, filter cutoff/resonance, 
 
 ### Measurable Outcomes
 
-- **SC-001**: Listener launches `./synth` and hears continuous, evolving music within 1 second; the music does not silence, crash, or saturate within 30 minutes of unattended runtime.
+- **SC-001**: Listener launches `./synth` and hears continuous, evolving music within 1 second; the music does not silence, crash, or saturate within 30 minutes of unattended runtime. **MET for the 30 minutes** (2026-12-25, see the end of this file).
 - **SC-002**: Two `--seed N` renders of equal length produce byte-identical sha256 hashes.
 - **SC-003**: A 4-second render's peak amplitude is between 500 and 32 767 (exclusive of full-scale), clip count is below 100 samples, spectral centroid is within [100, 5000] Hz, and zero-crossing rate is within [0.01, 0.30]. (RMS varies by INTRO palette — masked intros measure ~500–700, full sections ~1000–1300 — and is reported rather than gated.)
 - **SC-004**: The packed Windows binary is ≤48 KB on every CI run (last measured ~37 KB; headroom maintained for future features).
 - **SC-005**: 100 % of merged PRs pass CI's bit-exact regression, multi-seed integration, smoke test, per-file coverage gates, and Windows cross-compile + UPX pack.
 - **SC-006**: A new listener who plays `./synth` for at least 10 minutes can identify at least one section change (audibly) and at least one repeated melodic phrase (audibly) without instruction.
-- **SC-007**: Live-mode key responses are perceptible within one buffer (~21 ms) of the keypress.
+- **SC-007**: Live-mode key responses are perceptible within one buffer (~21 ms) of the keypress. **Not so on Linux**: a key changes the next buffer that is rendered, but about 300 ms of sound are already queued at PulseAudio. (Measured for MIDI notes, which take the same way: 301-320 ms.)
 
 ## Assumptions
 
@@ -188,3 +188,15 @@ The following are explicitly outside the baseline. Future specs may add any of t
 - **2026-07-08** — Constitution v1.0.x → v1.1.0: Principle I Linux stripped binary budget bumped ≤24 KB → ≤50 KB per PR #116 (019-realign-strip-target). The Makefile `STRIP_TARGET` bumped 24576 → 51200 (~50 KB). **No new FR added** — v1.1.0 is a structural Principle I amendment to the existing budgeted size cap, not a new functional requirement; FR-052 (the existing "SHOULD strip toward 24 KB soft target; not CI-failing") is preserved AS-IS per the integrity-preserving pattern. The 24 KB FR-052 soft-target is now arguably superseded by the Constitution's ≤50 KB hard cap, but the FR set is append-only and the historical SHOULD soft-target is the spec-at-time-of-authoring claim; the new Constitution cap is the harder live rule (per PR #119 CI gate). The current cap is ≤50 KB per `.specify/memory/constitution.md` Principle I amendment paragraph. (PR #117's v1.1.0 spec-doc propagation did not refresh on disk for this 001 baseline spec; PR #124 / this PR closes the catchup by appending this entry to the Amendment-history footer without editing FR-052.)
 
 - **2026-07-08** — Constitution v1.1.0 → v1.2.0: Principle I Linux UPX-packed binary budget added ≤30 KB per PR #121. No new FR added (no FR-052-equivalent for Linux UPX); v1.2.0 adds a structural Principle I budget enumeration explicitly where the prior implicit cap lived through Makefile `PACK_TARGET = 12288` (pre-#121) being half-reality. The 003 chain's cross-platform MIDI support added the proportional ~13 KB UPX-packed growth on top of the historical pre-#117 Linux stripped `~40 KB` measurement noted in FR-052 above. The current cap is ≤30 KB per `.specify/memory/constitution.md` Principle I amendment paragraph. (The ≤24 KB target in FR-052 above is preserved as the spec-at-time-of-authoring claim per the integrity-preserving pattern.)
+
+- **2026-12-25** - SC-001 checked with one unattended run of 30 minutes:
+  `./synth --seed 7` with its display in a 120x40 pseudo-terminal, playing
+  into a PulseAudio null sink on a GitHub runner (Ubuntu 24.04), ended by a
+  hard deadline had it hung. The sink was recorded and compared with a render
+  of the same seed.
+  - Ran 1803 s and quit normally on `q`, with its resume line.
+  - Underruns: none. All 1801 s compared are the render, sample for sample.
+  - Silence: none, not even for 0.1 s.
+  - Clipping: none. The peak is 10,508 of 32,767.
+  - Memory: 6404 KB at the start, 6464 KB at the end.
+  - Not measured: how soon the first sound comes ("within 1 second").

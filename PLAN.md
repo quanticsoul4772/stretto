@@ -314,6 +314,10 @@ If you absolutely want graphics, render directly to a PPM file every N samples a
 - Rule 110 CA, 32-bit-wide, history of 64 rows.
 - Mutation every 16 bars: re-roll one Markov weight, one CA bit.
 - **Threshold to advance:** plays evolving music for ≥ 1 hour without obvious repetition.
+  - **Checked 2026-12-25** for one hour each of seeds 0, 7, 42 and 1234 (1800 bars), in two ways. By measurement only; nobody listened to four hours.
+    - *Notes*: every trigger was logged (role, note, sound, position in the bar) and bars compared exactly. 95-97 % of the bars occur once. The longest passage that comes back note for note, all voices together, is 2, 2, 3 and 11 bars (4, 4, 6 and 22 s); the 22 s one (seed 1234) comes at 3:12 and again at 38:32. Bass and chords alone repeat for up to 8, 8, 14 and 11 bars. Melody alone: at most 2.
+    - *Sound*: levels in 24 bands every 0.25 s, each 30 s stretch compared with every other one at least 30 s away. The most similar pairs reach a correlation of 0.91, 0.88, 0.89 and 0.91; an exact repeat would be 1. None is above 0.95.
+    - So no long passage repeats. The method finds exact repeats and similar sound, not a tune that returns transposed.
 
 ### Week 6–8: size optimization (only if you enjoy this).
 - Switch from libasound dynamic link to a tiny dlopen-style stub that resolves only the 5 ALSA symbols you actually use.

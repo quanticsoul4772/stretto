@@ -4,11 +4,11 @@ A generative music synthesizer. Plays live on Linux (PulseAudio/PipeWire) or Win
 
 | Binary | Size | Budget (CI-gated) |
 |---|---|---|
-| Linux `synth` (stripped; links libpulse + libasound) | ~55 KB | 56 KB |
+| Linux `synth` (stripped; links libpulse + libasound) | ~52 KB | 56 KB |
 | Linux `synth.packed` (UPX) | ~31 KB | 34 KB |
 | Windows `stretto.exe` (stripped + UPX) | ~45 KB | 48 KB |
 
-Measured 2026-12-25 (local build): 56 704 B stripped, 32 188 B packed, 46 080 B Windows packed. The authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads.
+Measured 2026-12-25 (CI): 53 248 B stripped, 32 752 B packed, 46 592 B Windows packed. The authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads.
 
 ## Install
 
@@ -67,7 +67,7 @@ Produces `./synth`. Needs `gcc`, `make`, `libpulse-dev`, `libasound2-dev`.
 ### Windows (cross-compile from Linux / WSL)
 
 ```
-make win        # produces stretto.exe (~394 KB, stripped)
+make win        # produces stretto.exe (~377 KB, stripped)
 make winpack    # additionally produces stretto.packed.exe (~45 KB, UPX-packed)
 ```
 
@@ -199,7 +199,7 @@ The first column is the `<index>` you pass to `--midi <N>`. On Linux it encodes 
 - A held key rings at its sustain level until you release it (gate semantics); the generative voices keep their own fire-and-forget envelopes.
 - Pitch bend works: ±2 semitones, per channel, applied to sounding notes (pedal-held ones included) and to notes you play while bent. Wheel position is transient performance state — it isn't captured in the resume line.
 - Octave offset clamps to [-2, +4] so a MIDI note never strays out of the synth's audible range.
-- 11-voice pool with voice-stealing: idle first, longest in release second, longest since its Note On third.
+- 11-voice pool with voice-stealing: idle first, longest in release second, triggered longest ago third (the synth's own notes count too).
 
 ### CC mapping
 
@@ -322,7 +322,7 @@ See `ARCHITECTURE.md` for the detailed walkthrough.
 make test            # CLI contract + bit-exact regression (16 s seed-0 sha256)
                      # + Constitution<->Makefile bridge/amend + size-gate
                      # fixture regression suites
-make test-unit       # 265 unit tests across all pure-synth modules + keys + MIDI + resume
+make test-unit       # 287 unit tests across all pure-synth modules + keys + MIDI + resume
 make test-multiseed  # renders 4 seeds, checks determinism + audio bounds + golden
 make test-smoke      # terminal restored on exit; with audio: ./synth for 2 s + PTY checks
 make coverage        # rebuilds with -fprofile-arcs -ftest-coverage and prints
@@ -385,7 +385,7 @@ The spec-kit artifacts (spec, plan, research, tasks, quickstart) live under `spe
 | `tests/test_smoke_live.sh` | Live mode into a silent sink: runs, resume line on SIGTERM, PTY terminal-restore checks, MIDI (`tests/midi_live.py`) |
 | `tests/midi_live.py` | Note On through the ALSA sequencer, found in the recorded sound; unplugging virtual keyboards |
 | `tests/test_no_todo.sh` | No unfinished-work markers in the code |
-| `tests/unit/test_*.c` | 265 unit tests across arena, effects, voice, gen, lsystem, chord_progression, section, density, motif, mixer, wav, keys, midi, resume, main, ui |
+| `tests/unit/test_*.c` | 287 unit tests across arena, effects, voice, gen, lsystem, chord_progression, section, density, motif, mixer, wav, keys, midi, resume, main, ui |
 | `golden/` | Reference hashes for the bit-exact regressions |
 | `.github/workflows/ci.yml` | CI: build, all tests, Windows cross-compile, coverage gates, size gate |
 | `.github/workflows/release.yml` | Tag-triggered release: full gates, installer drift gate, publishes checksummed binaries + `stretto.1` |

@@ -47,6 +47,17 @@ def run(args, timeout=30, **kw):
     return subprocess.run([EXE] + args, capture_output=True, timeout=timeout, **kw)
 
 
+def refused(name, args, message):
+    """These arguments must end the exe at once, with this message."""
+    try:
+        r = run(args + ["--no-ui"], timeout=10)
+    except subprocess.TimeoutExpired:       # run() has ended it
+        report(name, False, "it played instead")
+        return
+    report(name, r.returncode == 1 and message in r.stderr,
+           r.stderr.decode(errors="replace").strip())
+
+
 def sha256(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
@@ -367,21 +378,15 @@ def main():
         report("every line is '<index> <name>'",
                all(re.fullmatch(r"\d+ \S.*", ln) for ln in devices),
                f"{len(devices)} device(s)")
-        r = run(["--midi", "999", "--no-ui"])
-        report("--midi 999 fails loud",
-               r.returncode == 1 and b"index 999 unavailable" in r.stderr)
+        refused("--midi 999 fails loud", ["--midi", "999"],
+                b"index 999 unavailable")
     else:
         report("zero-device notice",
                b"no MIDI input devices found" in r.stderr)
-        r = run(["--midi", "--no-ui"])
-        report("wildcard fails loud",
-               r.returncode == 1 and b"no MIDI input devices found" in r.stderr)
-        r = run(["--midi", "5", "--no-ui"])
-        report("--midi 5 fails loud",
-               r.returncode == 1 and b"index 5 unavailable" in r.stderr)
-        r = run(["--midi-default", "--no-ui"])
-        report("--midi-default fails loud",
-               r.returncode == 1 and b"index 0 unavailable" in r.stderr)
+        refused("wildcard fails loud", ["--midi"], b"no MIDI input devices found")
+        refused("--midi 5 fails loud", ["--midi", "5"], b"index 5 unavailable")
+        refused("--midi-default fails loud", ["--midi-default"],
+                b"index 0 unavailable")
 
     print("=== 5. waveOut live smoke (6 s, harness-terminated) ===")
     # stderr is CAPTURED (not DEVNULL) so a remote/CI failure shows
