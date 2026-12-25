@@ -628,11 +628,11 @@ Uses the full PulseAudio API (`pa_threaded_mainloop` + `pa_context` + `pa_stream
 
 **The queue** is what a key or note has to wait for. It starts at 64 ms (`pa_buffer_attr.tlength`) and doubles each time the server reports that it ran dry, up to 512 ms.
 - `PA_STREAM_ADJUST_LATENCY` makes that figure the whole delay. Without it the server adds a buffer of its own, up to 260 ms, and takes the sound in bursts of the same length.
-- Any request is answered with a whole chunk, although the server may have asked for less. Waiting until a chunk fits leaves part of the queue unused: on the null sink every queue from 43 to 300 ms then ran dry again and again.
-- A stop of more than 512 ms (Ctrl-Z, a sleeping computer) does not lengthen it: no queue would have been long enough.
+- Any request is answered with a whole chunk, although the server may have asked for less. A first version waited until a chunk fitted. That leaves part of the queue unused, and on the null sink every size from 43 to 300 ms ran dry again and again.
+- A stop of more than 512 ms (Ctrl-Z, a sleeping computer) does not lengthen it: no queue would have been long enough. Tested with a stand-in clock, not with a computer that really sleeps.
 - 512 ms is about what the fixed 300 ms queue really came to, so the worst case is the old one.
 
-Measured 2026-12-25, from a key or note to the sound as PulseAudio reports it, display on a 240x60 terminal, 15 to 20 s each. "Late" is how long the loop can be held up without a gap. No run in this table had an underrun, also not with a busy process per processor (WSLg) or two (the others).
+Measured 2026-12-25 with the version described here, from a key or note to the sound as PulseAudio reports it, display on a 240x60 terminal, 15 to 20 s each. "Late" is how long the loop can be held up without a gap. No run in this table had an underrun, also not with a busy process per processor (WSLg) or two (the others).
 
 | Queue | null sink: mean, max | late | ALSA loopback: mean, max | PipeWire null sink: mean, max | WSLg: mean, max |
 |---|---|---|---|---|---|
@@ -665,7 +665,7 @@ Measured 2026-12-25 with `waveOutGetPosition`, on the development computer unles
 | 2 | 27, 46 ms | 39, 57 ms | less than 16 ms |
 
 - A real key takes about 20 ms more, because the console thread looks for keys every 10 ms and the loop takes them once per buffer.
-- Two buffers are too few: a busy computer has held the loop up for 31 ms (`specs/006-phase-portrait/plan.md`, Draw time).
+- Two buffers are too few, and three are enough only with the higher priority: without it a busy computer has held the loop up for 31 ms (`specs/006-phase-portrait/plan.md`, Draw time).
 - @WT@
 - With every processor of the development computer busy, 30 s each: without the higher priority three buffers had 1 to 4 gaps in each of four runs and four buffers 1 and 3 in two; with it, none in eight runs.
 

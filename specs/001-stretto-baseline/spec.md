@@ -152,7 +152,7 @@ While listening, the user adjusts tempo, gate density, filter cutoff/resonance, 
 
 ### Measurable Outcomes
 
-- **SC-001**: Listener launches `./synth` and hears continuous, evolving music within 1 second; the music does not silence, crash, or saturate within 30 minutes of unattended runtime. **MET** (2026-12-25, see the end of this file).
+- **SC-001**: Listener launches `./synth` and hears continuous, evolving music within 1 second; the music does not silence, crash, or saturate within 30 minutes of unattended runtime. **MET** (2026-12-25, see the end of this file; the first sound comes later than 1 second when every processor is busy).
 - **SC-002**: Two `--seed N` renders of equal length produce byte-identical sha256 hashes.
 - **SC-003**: A 4-second render's peak amplitude is between 500 and 32 767 (exclusive of full-scale), clip count is below 100 samples, spectral centroid is within [100, 5000] Hz, and zero-crossing rate is within [0.01, 0.30]. (RMS varies by INTRO palette — masked intros measure ~500–700, full sections ~1000–1300 — and is reported rather than gated.)
 - **SC-004**: The packed Windows binary is ≤48 KB on every CI run (last measured ~37 KB; headroom maintained for future features).

@@ -26,17 +26,22 @@ TEST(render_first_skips_a_silent_start) {
     gen_seed(293);
     gen_init();
     effects_init();
-    ASSERT_EQ(pipe(fd), 0);
+    int piped = pipe(fd) == 0;
+    ASSERT_TRUE(piped);
+    if (!piped) return;
     pid_t p = fork();
     if (p == 0) {
+        alarm(30);
         while (render_chunk(want, BUFFER_FRAMES), !has_sound(want)) silent++;
         _exit(write(fd[1], &silent, sizeof silent) != sizeof silent ||
               write(fd[1], want, sizeof want) != sizeof want);
     }
+    close(fd[1]);                       /* a dead child ends the reads */
     ASSERT_TRUE(p > 0);
     ASSERT_EQ(read(fd[0], &silent, sizeof silent), sizeof silent);
     ASSERT_EQ(read(fd[0], want, sizeof want), sizeof want);
-    waitpid(p, NULL, 0);
+    close(fd[0]);
+    if (p > 0) waitpid(p, NULL, 0);
     ASSERT_TRUE(silent > 100);
     render_first(got, BUFFER_FRAMES);
     ASSERT_TRUE(has_sound(got));

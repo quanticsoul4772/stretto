@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <time.h>
 #include <pulse/pulseaudio.h>
 
 /* How much sound is queued, the server's own buffer included: what a key
@@ -36,6 +37,14 @@ static int ran_dry;
 static void pa_underflow_cb(pa_stream *s, void *userdata) {
     (void)s; (void)userdata;
     ran_dry = 1;
+}
+
+/* Microseconds, the time the computer slept included: pa_rtclock_now()
+   stands still then. */
+static uint64_t clock_us(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_BOOTTIME, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
 }
 
 static void restore_terminal(void) {
@@ -160,7 +169,7 @@ void audio_play(void) {
     int16_t *buf = arena_alloc(BUFFER_FRAMES * 2 * sizeof(int16_t));
     size_t buf_bytes = BUFFER_FRAMES * 2u * sizeof(int16_t);
 
-    pa_usec_t last = pa_rtclock_now(), stopped = 0;
+    uint64_t last = clock_us(), stopped = 0;
     void (*render)(int16_t *, uint32_t) = render_first;
     for (;;) {
         /* Wait first and render afterwards: a key or note that comes
@@ -174,7 +183,7 @@ void audio_play(void) {
         }
         /* Ctrl-Z, or the computer slept: the longest queue would have run
            dry too, so that does not count. The report may come late. */
-        pa_usec_t now = pa_rtclock_now();
+        uint64_t now = clock_us();
         if (now - last > QUEUE_MAX_US) stopped = now;
         last = now;
         if (ran_dry) {

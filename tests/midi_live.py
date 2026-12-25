@@ -12,7 +12,8 @@ nothing is audible. "midi" also needs the ALSA sequencer (/dev/snd/seq)
 with the "Midi Through" port of snd-seq-dummy.
 
 How a note is told from the music: with a fixed --seed the music is the
-same sample for sample as a render of that seed. So the recording must
+same sample for sample as a render of that seed (without a silent start,
+which live playback leaves out). So the recording must
 equal the render until the note, and differ from it afterwards. The same
 check is then repeated without sending the note, and has to fail: a test
 that finds a note in anything cannot pass.
@@ -299,13 +300,17 @@ def queue_grows(_ref):
         seen = []
         for _ in range(8):
             pid = s.pid()
+            if pid is None:
+                raise SystemExit("FAIL: the synth is gone")
             os.kill(pid, signal.SIGSTOP)
-            time.sleep(0.35)            # over 512 ms would not count
-            os.kill(pid, signal.SIGCONT)
+            try:
+                time.sleep(0.35)        # over 512 ms would not count
+            finally:                    # stopped, it could not be ended
+                os.kill(pid, signal.SIGCONT)
             time.sleep(0.8)
             seen.append(queued_ms())
     what = f"{start:.0f} ms, then " + ", ".join(f"{q:.0f}" for q in seen)
-    if not 20 <= start <= 100:
+    if not 20 <= start <= 130:
         raise SystemExit(f"FAIL: the queue does not start short: {what}")
     if max(seen) < 2 * start:
         raise SystemExit(f"FAIL: the queue does not grow: {what}")

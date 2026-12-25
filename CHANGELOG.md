@@ -4,7 +4,8 @@
 
 | From a key or note to its sound | before | now |
 |---|---|---|
-| Linux, PulseAudio | 0.44 s, up to 0.57 s | 0.07 s, up to 0.08 s |
+| Linux, PulseAudio without a sound card | 0.44 s, up to 0.57 s | 0.07 s, up to 0.08 s |
+| Linux, a device with a fixed 100 ms buffer | 0.40 s | 0.23 s |
 | Linux through WSLg | about 1 s | 0.1 to 0.3 s |
 | Windows, a real key | 0.10 s, up to 0.12 s | 0.06 s, up to 0.08 s |
 

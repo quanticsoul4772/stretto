@@ -13,8 +13,9 @@
 /* Three cycling buffers of BUFFER_FRAMES each (~21 ms at 48 kHz), 64 ms
    in all: what a key or note has to wait for. When one has played, the
    loop has the time of the other two to refill it: measured, it may be
-   30 ms late. With two buffers, 16 ms late was a gap, and a busy
-   computer can hold it up for 31 ms (specs/006, Draw time). CALLBACK_EVENT means the
+   30 ms late. Delays of up to 31 ms were seen on a busy computer, which
+   is why the loop also gets a higher priority below. With two buffers,
+   16 ms late was already a gap. CALLBACK_EVENT means the
    main thread waits on a single event handle for buffer completion - no
    callback function needed. */
 #define WAVE_BUFFERS 3

@@ -222,7 +222,7 @@ When a keyboard is unplugged mid-session, any others keep playing (Linux). The s
 
 ## How quickly it responds
 
-A key or MIDI note is heard after about 60 ms, on Linux and on Windows; the sound card can add some more. The first sound comes well within a second of the start.
+A key or MIDI note is heard after about 60 ms, on Linux and on Windows, plus what the sound system and the card add. The first sound comes well within a second of the start.
 
 On Linux the sound queue starts short and gets longer only when the sound drops out, so a slow system settles where it plays cleanly, at the price of a longer delay. Through WSLg the delay is 0.1 to 0.3 s. For quick playing under Windows use `stretto.exe`.
 

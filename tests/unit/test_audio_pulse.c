@@ -6,6 +6,7 @@
 #include <pulse/pulseaudio.h>
 #include <setjmp.h>
 #include <string.h>
+#include <time.h>
 
 #define pa_threaded_mainloop_new        fake_ml_new
 #define pa_threaded_mainloop_get_api    fake_ml_api
@@ -35,7 +36,7 @@
 #define pa_stream_drain                 fake_drain
 #define pa_stream_unref                 fake_stream_unref
 #define pa_operation_unref              fake_op_unref
-#define pa_rtclock_now                  fake_now
+#define clock_gettime                   fake_clock
 #define pa_strerror(e)                  ((void)(e), "")
 #define ui_term_read_key                fake_read_key
 #define keys_dispatch                   fake_dispatch
@@ -48,7 +49,7 @@
 #define CHUNK (1024 * 4)
 static int ml, ctx, st, op;             /* the handles are their addresses */
 static jmp_buf done;
-static int locked, unlocked_calls;
+static int locked, unlocked_calls, wrong_clock;
 static pa_usec_t now_us;
 static uint32_t queued;                 /* bytes the server holds */
 static pa_buffer_attr attr;
@@ -118,7 +119,13 @@ static pa_operation *fake_set_attr(pa_stream *s, const pa_buffer_attr *a, pa_str
 static pa_operation *fake_drain(pa_stream *s, pa_stream_success_cb_t cb, void *u) { (void)s; (void)cb; (void)u; return NULL; }
 static void fake_stream_unref(pa_stream *s) { (void)s; }
 static void fake_op_unref(pa_operation *o) { (void)o; }
-static pa_usec_t fake_now(void) { return now_us; }
+/* The loop must ask for the clock that goes on while the computer sleeps. */
+static int fake_clock(clockid_t id, struct timespec *t) {
+    wrong_clock += id != CLOCK_BOOTTIME;
+    t->tv_sec = (time_t)(now_us / 1000000);
+    t->tv_nsec = (long)(now_us % 1000000) * 1000;
+    return 0;
+}
 static int fake_read_key(char *c) { (void)c; note('k'); return 0; }
 static void fake_handlers(void) { }
 static int fake_dispatch(char c) { (void)c; return 0; }
@@ -210,6 +217,7 @@ static void stopped(int n) {
 TEST(pulse_a_long_stop_does_not_lengthen_it) {
     play(stopped);
     ASSERT_EQ(attr_sets, 0);
+    ASSERT_EQ(wrong_clock, 0);
 }
 
 int main(void) {
