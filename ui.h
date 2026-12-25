@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/* Cross-platform terminal helpers, oscilloscope, status row, and
+/* Cross-platform terminal helpers, phase portrait, status row, and
    help overlay for live-mode stretto. All terminal output goes
    through ANSI escapes; raw mode enables those on Windows via
    ENABLE_VIRTUAL_TERMINAL_PROCESSING. */
@@ -25,13 +25,29 @@ void ui_install_signal_handlers(void);
 
 /* --- one-frame render --- */
 
-/* Draw one oscilloscope frame plus the status row, using `buf` as
-   the source signal (interleaved L,R,L,R int16 samples). Issues a
-   single write() per frame so terminal I/O does not block the audio
-   thread. Honors NO_COLOR (no-color.org): a present, non-empty
-   NO_COLOR strips the SGR color sequences (glyph heat-map ramp and
-   functional cursor escapes are kept). */
-void ui_draw_oscilloscope(int16_t *buf, uint32_t frames);
+/* Draw the status panel or row plus the phase portrait of `buf`
+   (interleaved L,R,L,R int16 samples), sent by ui_write_frame. Honors
+   NO_COLOR (no-color.org): a present, non-empty NO_COLOR strips the
+   SGR color sequences (the dots and functional cursor escapes are
+   kept). With `late` set the frame is built, so filter, zoom and trails
+   move on, but not written: the caller's audio queue is running dry. */
+void ui_draw_portrait(int16_t *buf, uint32_t frames, int late);
+
+/* Send one frame to stdout without holding up the audio. If a Linux
+   terminal takes only part, the rest gets at most 8 ms in all and is
+   then dropped. On Windows the console thread writes it, unless a newer
+   frame replaces it first; buf must stay valid until then. Public for
+   unit tests. */
+void ui_write_frame(const char *buf, int len);
+
+/* The same frame built into `out` (at least UI_FRAME_CAP bytes),
+   without the write or the NO_COLOR strip; returns the byte length.
+   utf8 picks braille over ASCII. tw and th must be at least 1.
+   Filter, zoom and trails carry over between calls. Public for
+   PTY-free unit tests. */
+#define UI_FRAME_CAP (112u * 1024u)
+int ui_build_frame(char *out, const int16_t *signal, uint32_t frames,
+                   unsigned tw, unsigned th, int utf8);
 
 /* Strip SGR (ESC [ ... m) sequences from buf in place; returns the
    new length. Functional escapes are kept. Public for unit tests. */
@@ -43,7 +59,7 @@ int ui_strip_sgr(char *buf, int len);
    full-word panel renders when the terminal has >= 20 rows; the
    compact single row is the small-terminal fallback. tw must be
    >= 1 (tw == 0 disables clamping; unreachable from real callers -
-   ui_term_get_size and ui_draw_oscilloscope guarantee 80-col
+   ui_term_get_size and ui_draw_portrait guarantee 80-col
    defaults). Public for PTY-free unit tests (the ui_strip_sgr
    precedent). */
 int ui_build_status_panel(char *buf, unsigned tw);

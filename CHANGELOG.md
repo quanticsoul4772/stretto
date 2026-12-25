@@ -1,5 +1,17 @@
 # Changelog
 
+## Recent: phase portrait display (123)
+
+The live oscilloscope is replaced by a phase portrait of the audio.
+
+- **What it draws**: the low-passed mono signal against itself 220 samples earlier, in a square centred in the first 120 columns, in braille, off-white fading through greys. The zoom follows the level and has a floor of 64.
+- **Without UTF-8**: one ASCII character per cell. On Windows the console output code page is set to UTF-8 and restored on exit.
+- **Unchanged**: status panel and row, help overlay, `NO_COLOR`, `--no-ui`, and rendered audio.
+- **Interface**: `ui_draw_oscilloscope` is now `ui_draw_portrait`; it takes a third argument, set when the audio loop is behind: the frame is built but not sent. `ui_build_frame` builds a frame without sending it and `ui_write_frame` sends one.
+- **The sound never waits for the display**: on Linux a frame the terminal takes only in part gets at most 8 ms more, then its rest is dropped. On Windows a console thread makes every console call, so a repaint or selected text no longer stops the audio, as it did with the oscilloscope. A slow or paused terminal shows fewer frames.
+- **Fixed**: `--no-ui` typed at a Linux terminal stopped the sound, because the key check waited for a whole line; headless mode on Linux no longer reads keys (quit with Ctrl-C). Quitting on a full or paused Linux terminal could lose the `resume with:` line. Ctrl+Break on Windows now restores the console.
+- **Output**: quitting resets the colour, except with `NO_COLOR`. On Windows a frame is written in binary mode. `utf-8` and `UTF8` locales count as UTF-8.
+
 ## Recent: the synth engine is Zig (087-111)
 
 All nine synth-side modules are ported: density, chord_progression, motif, section, lsystem, effects, voice, gen and arena. Each `.h` is unchanged, every unit test passes without modification, and the golden hash is byte-identical throughout. gcc still compiles the remaining C and links every target, so GNU Make stays the build system - this is Zig objects linked by gcc, not a toolchain migration. (The release, Windows and debug links take one merged Zig object as of PR #215; the coverage and sanitizer trees still build the nine separately so the per-file coverage gate keeps working.) mixer, wav, ui, keys, main, the audio backends and the five table generators stay C by design.

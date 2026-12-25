@@ -1,14 +1,14 @@
 # stretto
 
-A generative music synthesizer. Plays live on Linux (PulseAudio/PipeWire) or Windows (waveOut), or renders to a 48 kHz stereo WAV file. C99 and Zig, no malloc — all runtime state lives in one static 128 KB arena. Output is deterministic: the same `--seed` and flags always produce byte-identical audio.
+A generative music synthesizer. Plays live on Linux (PulseAudio/PipeWire) or Windows (waveOut), or renders to a 48 kHz stereo WAV file. C99 and Zig, no malloc — synth state lives in one static 128 KB arena, and the display has its own static buffers. Output is deterministic: the same `--seed` and flags always produce byte-identical audio.
 
 | Binary | Size | Budget (CI-gated) |
 |---|---|---|
-| Linux `synth` (stripped; links libpulse + libasound) | ~48 KB | 50 KB |
-| Linux `synth.packed` (UPX) | ~29 KB | 30 KB |
-| Windows `stretto.exe` (stripped + UPX) | ~42.5 KB | 48 KB |
+| Linux `synth` (stripped; links libpulse + libasound) | ~55 KB | 56 KB |
+| Linux `synth.packed` (UPX) | ~31 KB | 34 KB |
+| Windows `stretto.exe` (stripped + UPX) | ~45 KB | 48 KB |
 
-Measured 2026-07-19 (CI run 29211125164 on `c7db9fc`): 49 128 B stripped, 30 048 B packed, 43 520 B Windows packed. The authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads.
+Measured 2026-12-24 (local build): 56 696 B stripped, 32 052 B packed, 46 080 B Windows packed. The authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads.
 
 ## Install
 
@@ -67,8 +67,8 @@ Produces `./synth`. Needs `gcc`, `make`, `libpulse-dev`, `libasound2-dev`.
 ### Windows (cross-compile from Linux / WSL)
 
 ```
-make win        # produces stretto.exe (~253 KB, stripped)
-make winpack    # additionally produces stretto.packed.exe (~42.5 KB, UPX-packed)
+make win        # produces stretto.exe (~394 KB, stripped)
+make winpack    # additionally produces stretto.packed.exe (~45 KB, UPX-packed)
 ```
 
 Needs `gcc-mingw-w64-x86-64` and `upx`. The packed `.exe` is a single-file native Windows binary — no runtime dependencies beyond the bundled Windows kernel + multimedia DLLs.
@@ -79,7 +79,7 @@ Needs `gcc-mingw-w64-x86-64` and `upx`. The packed `.exe` is a single-file nativ
 make pack
 ```
 
-Produces `synth.packed` (~29 KB, within the 30 KB cap — 672 B of headroom as of 2026-07-19).
+Produces `synth.packed` (~31 KB, within the 34 KB cap — 2 764 B of headroom as of 2026-12-24).
 
 ### Install from source
 
@@ -99,7 +99,7 @@ Installs the binary under its canonical name `stretto` plus `man 1 stretto`. `PR
 .\stretto.exe            # Windows (in PowerShell or CMD)
 ```
 
-Plays generative audio out the default audio device, draws an ASCII oscilloscope sized to the terminal. Different generative output every launch (PRNG seeded from the system clock).
+Plays generative audio out the default audio device, draws a phase portrait of its own audio, sized to the terminal. Different generative output every launch (PRNG seeded from the system clock).
 
 ### Render mode
 
@@ -243,11 +243,11 @@ When the OS disconnects the MIDI source mid-session, the synth does **not** auto
 
 `Ctrl-Z` suspends cleanly: the terminal is restored before the stop, and `fg` re-enters raw mode. (Resuming with `bg` re-stops it — the standard TUI behavior; use `fg`.)
 
-Redirected invocations (`./synth < /dev/null`, `./synth > log`) degrade to headless `--no-ui` mode instead of dying; a present, non-empty `NO_COLOR` environment variable disables the ANSI colors while keeping the monochrome oscilloscope readable.
+Redirected invocations (`./synth < /dev/null`, `./synth > log`) degrade to headless `--no-ui` mode instead of dying; a present, non-empty `NO_COLOR` environment variable disables the ANSI colors; the portrait keeps its dots.
 
 ## Status panel
 
-Terminals with 20 or more rows get a five-line full-word panel above the oscilloscope:
+Terminals with 20 or more rows get a five-line full-word panel above the portrait:
 
 ```
 stretto 1.5.0 | seed 1783245061 | bar 37 [body] | 2000 ms/bar | swing 0
@@ -257,7 +257,7 @@ reverb 60 | delay 100/140 | compressor 20000 | mod depth 1500
 voices bass ** chord *.* melody ..* drums *.*
 ```
 
-Every status line is clamped to the terminal width at a word boundary (later, less-important fields drop first), so narrow terminals never wrap the line or scroll the scope.
+Every status line is clamped to the terminal width at a word boundary (later, less-important fields drop first), so narrow terminals never wrap the line or scroll the screen.
 
 ### Small-terminal fallback (fewer than 20 rows)
 
@@ -289,7 +289,13 @@ M:1500 S:D V:*.***...*** G:200 R:60 D:100/140 deg:3 act:#.##.#. chord:sus2 Cr:4 
 | `Lm` | Master compressor threshold (8000–30000; brickwall at 32000) |
 | `Sw` | Swing amount (0–100; 0 straight, 100 ≈ triplet shuffle — set via `--swing`, no live key) |
 
-The oscilloscope below paints with a heat-map palette: dim (silence) → blue → cyan → green → yellow → magenta → red (peak).
+## Phase portrait
+
+The area below the status lines plots the mono signal, low-passed, against itself 220 samples earlier, in a square centred in the first 120 columns. The zoom follows the level: at once when louder, gradually when quieter. Dots fade from off-white through greys (256-colour codes) and disappear below a quarter of full brightness.
+
+A UTF-8 terminal gets braille characters (2x4 dots per cell). Other terminals get one ASCII character per cell, chosen by how many of its 8 dots are lit. On Linux the first non-empty of `LC_ALL`, `LC_CTYPE` and `LANG` decides. On Windows the console output code page is set to UTF-8 and restored on exit.
+
+The sound does not wait for the display. When the terminal is slow or paused (`Ctrl-S`, or text selected in a Windows console), frames are dropped and the music plays on.
 
 ## What you'll hear
 
@@ -316,9 +322,9 @@ See `ARCHITECTURE.md` for the detailed walkthrough.
 make test            # CLI contract + bit-exact regression (16 s seed-0 sha256)
                      # + Constitution<->Makefile bridge/amend + size-gate
                      # fixture regression suites
-make test-unit       # 241 unit tests across all pure-synth modules + keys + MIDI + resume
+make test-unit       # 261 unit tests across all pure-synth modules + keys + MIDI + resume
 make test-multiseed  # renders 4 seeds, checks determinism + audio bounds + golden
-make test-smoke      # spawns ./synth for 2 s, expects clean exit / SIGTERM
+make test-smoke      # terminal restored on exit; with audio: ./synth for 2 s + PTY checks
 make coverage        # rebuilds with -fprofile-arcs -ftest-coverage and prints
                      # per-file line coverage via gcov (output to build_cov/)
 make test-asan       # ASan + UBSan (fatal) over the unit suite + a render
@@ -336,7 +342,7 @@ make golden            # regenerate the 16 s seed-0 reference hash
 make golden-multiseed  # regenerate the four multi-seed reference hashes
 ```
 
-CI (`.github/workflows/ci.yml`) runs all of the above on every push and PR, cross-compiles the Windows binary, enforces per-file coverage gates (90–95% on the twelve measured modules; `ui.c`, `keys.c`, `audio_pulse.c`, `audio_midi_linux.c`, `main.c` are excluded — they need a TTY / audio device / ALSA sequencer CI doesn't have), and gates all three binary size budgets. The runner image is pinned (`ubuntu-24.04`): build-time table generation uses host libm, so a glibc bump could shift a table entry and change every render hash. Releases (`.github/workflows/release.yml`, on `v*` tags) rerun the full gates, verify `install.sh` against the assembled assets, and publish checksummed binaries; `workflow_dispatch` rehearses the pipeline without publishing.
+CI (`.github/workflows/ci.yml`) runs all of the above on every push and PR, cross-compiles the Windows binary, enforces per-file coverage gates (90–100% on the fifteen measured modules; `audio_pulse.c` and `audio_midi_linux.c` are excluded — they need an audio server / ALSA sequencer CI doesn't have), and gates all three binary size budgets. The runner image is pinned (`ubuntu-24.04`): build-time table generation uses host libm, so a glibc bump could shift a table entry and change every render hash. Releases (`.github/workflows/release.yml`, on `v*` tags) rerun the full gates, verify `install.sh` against the assembled assets, and publish checksummed binaries; `workflow_dispatch` rehearses the pipeline without publishing.
 
 The three size budgets live in `.specify/memory/constitution.md` Principle I and the `Makefile`, kept in lockstep by `tools/spec-budget-check.sh`; budget amendments go through `tools/spec-budget-amend.sh`. See `ARCHITECTURE.md` for the full bridge documentation.
 
@@ -360,7 +366,7 @@ The spec-kit artifacts (spec, plan, research, tasks, quickstart) live under `spe
 | `density.zig` / `.h` | Adaptive density: counter-cyclical gate + reverb biases |
 | `motif.zig` / `.h` | Long-term motif memory: 8-phrase ring buffer with periodic replay |
 | `wav.c` / `.h` | `render_wav()` + WAV header |
-| `ui.c` / `.h` | Terminal raw mode, oscilloscope, status panel/row builders, help overlay (cross-platform) |
+| `ui.c` / `.h` | Terminal raw mode, phase portrait, status panel/row builders, help overlay (cross-platform) |
 | `keys.c` / `.h` | Key dispatcher (`'?'`, `'q'`, tempo, scale, filter, etc.) |
 | `audio_pulse.c` | Linux live-audio backend (PulseAudio `pa_threaded_mainloop` + `pa_stream`) |
 | `audio_winmm.c` | Windows live-audio backend (Win32 `waveOut`, 4-buffer cycle) |
@@ -377,7 +383,7 @@ The spec-kit artifacts (spec, plan, research, tasks, quickstart) live under `spe
 | `tests/test_bitexact.sh` | Renders twice with `--seed 0`, sha256-compares, validates against golden |
 | `tests/test_multi_seed.sh` | Renders 4 seeds; determinism + audio bounds + golden hashes |
 | `tests/test_smoke_live.sh` | Live-mode smoke + PTY terminal-restore checks + MIDI wildcard smoke |
-| `tests/unit/test_*.c` | 241 unit tests across arena, effects, voice, gen, lsystem, chord_progression, section, density, motif, mixer, wav, keys, midi, resume |
+| `tests/unit/test_*.c` | 261 unit tests across arena, effects, voice, gen, lsystem, chord_progression, section, density, motif, mixer, wav, keys, midi, resume, main, ui |
 | `golden/` | Reference hashes for the bit-exact regressions |
 | `.github/workflows/ci.yml` | CI: build, all tests, Windows cross-compile, coverage gates, size gate |
 | `.github/workflows/release.yml` | Tag-triggered release: full gates, installer drift gate, publishes checksummed binaries + `stretto.1` |

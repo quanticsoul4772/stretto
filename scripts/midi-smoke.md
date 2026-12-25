@@ -66,7 +66,7 @@ amidi -d -p hw:1,0 &                        # & bg so you can keep typing
 # Press a key — hex like `90 3C 7F` (Note On ch 1, middle C, vel 127)
 # means your keyboard → ALSA path is working.
 
-# 3. Start the synth with MIDI, headless (no oscilloscope).
+# 3. Start the synth with MIDI, headless (no portrait).
 ./synth --midi --midi-channel 1 --no-ui &
 SYNTH_PID=$!
 sleep 1                                     # give the pthread worker a frame to subscribe

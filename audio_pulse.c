@@ -159,7 +159,7 @@ void audio_play(void) {
         pa_threaded_mainloop_unlock(ml);
 
         if (!ui_get_no_ui() && !ui_help_visible()) {
-            ui_draw_oscilloscope(buf, BUFFER_FRAMES);
+            ui_draw_portrait(buf, BUFFER_FRAMES, 0);
         }
 
         char ch;
@@ -176,9 +176,12 @@ void audio_play(void) {
                 pa_threaded_mainloop_free(ml);
                 /* Last-built snapshot = state at the user's last
                    action (no rebuild: post-keypress mutate() drift is
-                   deliberately not captured). */
+                   deliberately not captured). Restored first: in raw
+                   mode stderr may be non-blocking, and a full terminal
+                   would swallow the line. */
+                ui_term_restore_mode();
                 fputs(ui_get_resume_line(), stderr);
-                exit(0);   /* atexit runs restore_terminal */
+                exit(0);
             }
         }
     }
