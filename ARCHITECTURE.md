@@ -728,14 +728,14 @@ The amend script leaves the Makefile rationale paragraph (comment block above th
 
 ### CI step layout (post-#128)
 
-`.github/workflows/ci.yml` defines two jobs (main `build-test-coverage` with 19 explicit steps, plus the `sanitizers` job). **Note on step numbering:** GitHub Actions auto-prepends `Set up job` to every job, so UI step numbers are **1-indexed from the auto-added step**. The explicit `actions/checkout@v4` step (no `name:`) renders as `Run actions/checkout@v4` / step #2. The YAML order is 0-indexed from `actions/checkout@v4` and internal to the file. Use UI numbers in PR bodies / commit messages (the header comment at the top of `ci.yml` documents this convention so future PRs don't re-discover the off-by-one).
+`.github/workflows/ci.yml` defines two jobs (main `build-test-coverage` with 19 explicit steps, plus the `sanitizers` job). **Note on step numbering:** GitHub Actions auto-prepends `Set up job` to every job, so UI step numbers are **1-indexed from the auto-added step**. The explicit `actions/checkout@v7` step (no `name:`) renders as `Run actions/checkout@v7` / step #2. The YAML order is 0-indexed from `actions/checkout@v7` and internal to the file. Use UI numbers in PR bodies / commit messages (the header comment at the top of `ci.yml` documents this convention so future PRs don't re-discover the off-by-one).
 
 ci.yml defines two jobs. The `sanitizers` job (066) is a single `make test-asan` step — ASan + UBSan (fatal) over the unit suite + a render on a fresh checkout, `timeout-minutes: 15`. Since 075 it is a **required check** in the main-protection ruleset alongside `build-test-coverage` — both are matched **by rendered job name**, so renaming either job (or adding a `name:` key) orphans the required context and blocks every merge with "Expected — waiting for status"; update the ruleset in the same change. The main `build-test-coverage` job's 19 explicit steps render as UI rows 2–20 (row 1 is the auto-prepended `Set up job`):
 
 | # | Step | Purpose |
 |---:|---|---|
 | 1 | Set up job | *(auto-prepended by GitHub Actions)* |
-| 2 | Run actions/checkout@v4 | *(no `name:`; auto-renders)* |
+| 2 | Run actions/checkout@v7 | *(no `name:`; auto-renders)* |
 | 3 | Install build deps | apt: gcc, make, libpulse-dev, libasound2-dev, upx-ucl, gcc-mingw-w64-x86-64, python3, python3-numpy |
 | 4 | Build Linux synth | `make` |
 | 5 | Bit-exact regression test | `make test` (CLI contract + bitexact + bridge + amend + size-gate fixture suites) |

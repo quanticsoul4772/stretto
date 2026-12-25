@@ -50,7 +50,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0   # resolvable git-describe for --version
       - name: Install build deps
@@ -78,7 +78,7 @@ jobs:
         run: |
           ./synth --render 4 reference.wav --seed 42
           sha256sum reference.wav > reference.sha256
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-smoke-input
           path: |
@@ -90,8 +90,8 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: windows-smoke-input
           path: .   # stretto.exe lands at repo root, where the script expects it
@@ -103,7 +103,7 @@ jobs:
         # cert expired 2023-07 and its devcon path is dead on
         # Win11-era kernels (scream#202).
         uses: LABSN/sound-ci-helpers@d08c889a7bba7d9b1b059f8f76dac4672ea3a9cf # v1
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Smoke deps + audio-endpoint preflight
