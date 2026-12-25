@@ -30,7 +30,7 @@ ST=$(mktemp -d)
 export STRETTO_SMOKE="$ST"
 kill_ours() {
     for p in $(pgrep -x synth || true); do
-        if tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null |
+        if { tr '\0' '\n' < "/proc/$p/environ"; } 2>/dev/null |
                 grep -qxF "STRETTO_SMOKE=$ST"; then
             kill -9 "$p" 2>/dev/null || true
         fi
@@ -44,7 +44,9 @@ cleanup() {
     rm -rf "$ST"
 }
 trap cleanup EXIT
-trap "exit 1" INT TERM HUP
+trap "exit 130" INT
+trap "exit 143" TERM
+trap "exit 129" HUP
 
 skip() {
     if [ "${STRETTO_REQUIRE_LIVE:-0}" = 1 ]; then
@@ -464,7 +466,7 @@ PYEOF
                 echo "PASS: SIGTSTP suspend/resume terminal handling (env $nc)"
                 ;;
             *)
-                    echo "FAIL: SIGTSTP suspend/resume terminal handling (marker above)"
+                echo "FAIL: SIGTSTP suspend/resume terminal handling (marker above)"
                 exit 1
                 ;;
         esac

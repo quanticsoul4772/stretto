@@ -127,9 +127,9 @@
 - [X] T041 [P] Update `ARCHITECTURE.md` to describe MIDI input as part of the input surface (alongside the existing `keys.c` keyboard dispatcher); add a header-level pointer to `specs/003-midi-input/spec.md` for the capability spec.
 - [X] T042 [P] Update `CHANGELOG.md` with a top entry: `feat(midi): USB-MIDI keyboard input + CC modulation + device listing (003-midi-input)` with a link to the commit hash once the implementation PR lands.
 - [X] T043 [P] Update `.specify/feature.json` to mark status as `tasks_generated` (after this tasks.md is written) so downstream `/speckit-implement` can find the task list.
-- [X] T044 Verify `make size` on Linux: the stripped binary stays under the cap of Constitution I. The 24 KB of the original text is 57,344 bytes today; CI enforces it. Measured 2026-12-25: @LS@ bytes (@LP@ of 34,816 packed).
-- [X] T045 Verify `make win && make winpack`: the packed Windows .exe stays under the 48 KB hard limit (Constitution I). Measured 2026-12-25: @WP@ of 49,152 bytes.
-- [X] T046 Verify `make coverage`: ≥90% line coverage on `audio_midi.c` (FR-054). Measured 2026-12-25: @COV@. `audio_midi_linux.c` and `audio_midi_winmm.c` are not measured, but have unit tests against stand-ins for ALSA and winmm (`tests/unit/test_midi_linux.c`, `test_midi_winmm.c`), and the first one runs live in CI.
+- [X] T044 Verify `make size` on Linux: the stripped binary stays under the cap of Constitution I. The 24 KB of the original text is 57,344 bytes today; CI enforces it. Measured 2026-12-25: 53,248 bytes (32,752 of 34,816 packed).
+- [X] T045 Verify `make win && make winpack`: the packed Windows .exe stays under the 48 KB hard limit (Constitution I). Measured 2026-12-25: 46,592 of 49,152 bytes.
+- [X] T046 Verify `make coverage`: ≥90% line coverage on `audio_midi.c` (FR-054). Measured 2026-12-25: 98.02% of 101 lines. `audio_midi_linux.c` and `audio_midi_winmm.c` are not measured, but have unit tests against stand-ins for ALSA and winmm (`tests/unit/test_midi_linux.c`, `test_midi_winmm.c`), and the first one runs live in CI.
 - [X] T047 Run `make test`, `make test-unit` and `make test-multiseed`: all pass, hashes unchanged (2026-12-25).
 - [X] T048 Run the live smoke test with the loopback: the Note On is heard about 0.3 s after it is sent (2026-12-25, in CI). That is the 300 ms PulseAudio queue; the note is in the next 21 ms buffer that is rendered.
 - [X] T049 Compare the spec, plan, research, data model, contract and quickstart with the code and correct them (2026-12-25, by hand; see the amendment history of spec.md).

@@ -248,7 +248,7 @@ def losing_the_last_keyboard(ref):
             after = before
             for _ in range(30):
                 time.sleep(0.1)
-                after = s.threads()
+                after = s.threads() or after        # 0: not found just now
                 if after == before - 1:
                     break
             at = s.now()

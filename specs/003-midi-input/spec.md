@@ -6,7 +6,7 @@
 
 **Last Updated**: 2026-12-25
 
-**Status**: Implemented (amended 2026-12-25)
+**Status**: Implemented (amended 2026-12-25), except the ~21 ms of SC-001: on Linux a note is heard after about 0.3 s
 
 **Input**: User description: "(empty — see Assumptions for the informed guess)"
 

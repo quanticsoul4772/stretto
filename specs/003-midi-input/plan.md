@@ -39,7 +39,7 @@ Add USB-MIDI keyboard input as a first-class control surface for the live synth,
 
 **Constraints**:
 - ≤48 KB UPX-packed Windows .exe (Constitution I hard limit; current 32 KB packed; budget 16 KB headroom)
-- ≤30 KB UPX-packed Linux binary (Constitution I; added 2026-07-08 per v1.2.0 amendment; `Makefile size` warns above PACK_TARGET = 30720 per Makefile; closes the implicit-cap loophole pre-#121 Makefile `PACK_TARGET = 12288` was half of reality vs. the ~25 KB measured post-#117)
+- ≤34 KB UPX-packed Linux binary (Constitution I v1.4.0, PACK_TARGET = 34816; it was ≤30 KB from 2026-07-08, v1.2.0; CI enforces it; closes the implicit-cap loophole pre-#121 Makefile `PACK_TARGET = 12288` was half of reality vs. the ~25 KB measured post-#117)
 - ≤56 KB stripped Linux binary (Constitution I v1.4.0, STRIP_TARGET = 57344; it was ≤50 KB from 2026-07-08 and ≤24 KB before; CI enforces it; principled ~19 KB cost of 003 MIDI-input chain is the documented reason for the raise)
 - No `malloc` (Constitution Memory model; 256-event ring buffer from arena)
 - No `time()` in any audio or MIDI path (Constitution III v1.0.1; FR-042)

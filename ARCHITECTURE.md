@@ -13,7 +13,7 @@
 
 (Exact packed sizes vary per commit; the authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads, and the three budgets are gated on every push by `tools/size-budget-gate.sh`.)
 
-After the MIDI clean-up of PR #223, CI measured on 2026-12-25: stripped @LS@ B (@LF@ B under its cap), packed @LP@ B, `stretto.exe` @WS@ B, `stretto.packed.exe` @WP@ B, page headroom @PG@ B.
+After the MIDI clean-up (PRs #223 and #224), CI measured on 2026-12-25: stripped 53 248 B (4 096 B under its cap), packed 32 752 B, `stretto.exe` 386 048 B, `stretto.packed.exe` 46 592 B, page headroom 3 460 B.
 
 ## Spec-kit pipeline
 
@@ -685,7 +685,7 @@ Line coverage, measured (CI run 30784977189; gcov for C modules, kcov for Zig �
 | `mixer.c` | 100% of 12 (gcov) | ≥95% |
 | `wav.c` | 100% of 48 (gcov) | ≥90% |
 | `main.c` | 99.35% of 155 (gcov, identical on CI and WSL; argv parse + error paths + dispatch driven by `tests/unit/test_main`'s fork harness over `stretto_main`, `audio_play` stubbed to a sentinel exit; the one uncovered line is the env-symmetric list-devices branch) | ≥99% |
-| `audio_midi.c` | @COV@ (gcov; 46 unit tests in `tests/unit/test_midi.c`) | ≥90% |
+| `audio_midi.c` | 98.02% of 101 (gcov; 46 unit tests in `tests/unit/test_midi.c`) | ≥90% |
 | `ui.c` | 92.93% of 467 (gcov, local build of 2026-12-25; draw/write/degrade/signal paths fork-driven by `tests/unit/test_ui.c` — a signal-death child never flushes gcov counters, so the handler lines are carried by a retrieved-handler-on-SIGWINCH fork; the 33 uncovered lines are TTY-only termios bodies + `die_sys`) | ≥92% |
 | `keys.c` | 100% of 83 (gcov; fully driven by `test_keys`/`test_resume`) | ≥100% |
 | `audio_pulse.c`, `audio_midi_linux.c` | — | not measured (listed in `Makefile` `COV_SRCS_INTERACTIVE`); played live in CI by the smoke test, and `audio_midi_linux.c` has unit tests against a stand-in sequencer (`tests/unit/test_midi_linux.c`) |

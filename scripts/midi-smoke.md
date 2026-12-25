@@ -37,7 +37,8 @@ port "Stretto Input".
 2. **Hold and release.** A held key rings; it fades after release.
 3. **Turn the mod wheel** (CC 1) all the way down and back to the middle. The
    filter closes and opens again. It starts at 200, above
-   the range of 30..180 a knob can set, so turning up from there does nothing.
+   the range of 30..180 a knob can set, so turning up from there does nothing. (The music
+   itself moves the filter too, after the first half minute or so.)
 4. **Hold the sustain pedal** (CC 64) and release keys: they ring until the
    pedal goes up.
 5. **Stop** with Ctrl-C. The exit code is 130, or 143 after `kill`.

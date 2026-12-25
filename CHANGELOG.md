@@ -2,13 +2,13 @@
 
 ## Recent: open points of the specs (128)
 
-- **MIDI knobs have one position**: turning a knob up and back now ends where it started, and repeating a value changes nothing. Before, every message added its full amount again. Two knobs on one parameter still add up.
+- **MIDI knobs have one position**: turning a knob up and back now ends where it started, and repeating a value changes nothing. Before, every message added its full amount again. Two knobs on one parameter still add up. Turning a cutoff knob up right after the start no longer closes the filter a little.
 - **Voice stealing**: with all 11 voices busy a new key takes the one triggered longest ago. Before, it often took the newest.
 - **Unplugging** (Linux): the other keyboards keep playing, and the MIDI thread ends with the last one.
 - **`--midi`** exits with an error when there are devices but none can be connected. **`--midi-list-devices`** works on Windows, where it always said there were none.
 - **Windows MIDI**: the callback no longer calls `midiIn*` functions, which Microsoft warns can deadlock. The SysEx buffers are gone.
 - **Stricter arguments**: `--seed` takes digits only, up to 4294967295 (`-5`, `+5`, an empty or a too large value were accepted). `--midi ""` and `--midi 5x` are errors. A bad length for `--render` also prints the usage text.
-- **Tests**: CI plays the synth in a virtual machine, sends it a Note On through the ALSA sequencer and finds the note in the recorded sound. `make test-smoke` is silent now. New unit tests cover both MIDI backends, and a check keeps `TODO` and `FIXME` out of the code.
+- **Tests**: CI plays the synth in a virtual machine, sends it a Note On through the ALSA sequencer and finds the note in the recorded sound. `make test-smoke` is silent now and no longer ends a synth that it did not start. New unit tests cover both MIDI backends, and a check keeps `TODO` and `FIXME` out of the code.
 - **Docs**: specs 001 and 003 match the code; the MIDI runbook is rewritten, its `amidi` commands could not have worked.
 
 ## Recent: CI actions on Node.js 24 (127)

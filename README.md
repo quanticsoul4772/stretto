@@ -8,7 +8,7 @@ A generative music synthesizer. Plays live on Linux (PulseAudio/PipeWire) or Win
 | Linux `synth.packed` (UPX) | ~31 KB | 34 KB |
 | Windows `stretto.exe` (stripped + UPX) | ~45 KB | 48 KB |
 
-Measured 2026-12-25 (CI): @LS@ B stripped, @LP@ B packed, @WP@ B Windows packed. The authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads.
+Measured 2026-12-25 (CI): 53 248 B stripped, 32 752 B packed, 46 592 B Windows packed. The authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads.
 
 ## Install
 
