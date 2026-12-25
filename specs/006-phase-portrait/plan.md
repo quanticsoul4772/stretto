@@ -167,7 +167,18 @@ Seed 7, 60 s of music, real playback, classic Windows console. The first two run
 
 - A longer cap does not help: at 189x51, 1 400 frames each, 8, 12 and 16 ms cut 365, 435 and 436 frames. So 8 ms stays. In the last runs 99% of the frames held the loop for at most 7.2 ms, the longest for 8.1 ms, scheduling included.
 - With the console thread the audio loop spent at most 4.2 ms on a frame, while single console writes took up to 185 ms (4 964 ms with text selected).
-- These counts are not a hearing test, and native Linux terminals and Windows Terminal were not timed.
+- These counts are not a hearing test, and native Linux terminals were not timed.
+
+Windows Terminal 1.25, shipped code, seed 7, 60 s, two runs each (2026-12-25). Maximized was 148x43 with the font in use.
+
+| Windows Terminal | gaps | frames written of 2 812 | longest write |
+|---|---|---|---|
+| 120x40 | 0, 0 | 2 812, 2 812 | 1.2, 1.0 ms |
+| 148x43 (maximized) | 0, 0 | 2 812, 2 812 | 1.1, 2.7 ms |
+
+- Frames written are those handed to Windows Terminal; how many it painted was not measured.
+- With the mouse button held for 5 s after a drag there were no gaps and all 800 frames were written. That text was highlighted was not confirmed.
+- `?` opened the help overlay. Ctrl+Break ended the program and restored code page 437. Closing the help and quitting with `q` were not confirmed there; scripts/windows_smoke.py covers both in a pseudo-console.
 
 ## Terminal write time
 
@@ -188,4 +199,4 @@ Noise input, classic Windows console, trails building up, before the console thr
 | old, 189x51, Windows build, 7 runs | 50-218 ms | 72-626 ms | not recorded |
 
 - Listening with music (seed 7, 90 s each), before the console thread and on a less busy computer: at 120x40 neither display had audible gaps; at 189x51 both did. About 85 ms of audio is queued when a frame is drawn, and as little as 21 ms just after a gap (read from audio_winmm.c).
-- The old display was not timed at 120x40. Windows Terminal and native Linux terminals were not measured. Colour made the largest difference, and text mode about doubled the p99. Whether the colour cost is the bytes or the colour changes was not separated.
+- The old display was not timed at 120x40. Native Linux terminals were not measured, and Windows Terminal only later, with music (see Gaps in the sound). Colour made the largest difference, and text mode about doubled the p99. Whether the colour cost is the bytes or the colour changes was not separated.
