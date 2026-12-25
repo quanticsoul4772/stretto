@@ -19,15 +19,21 @@ automated checks passed; findings recorded per section below.
 
 The synth is a **live audio** program: a leaked process is not silent
 CI debris, it is sound in the operator's room. Every spawn in every
-harness gets a hard deadline and cleanup that runs on every path:
+harness gets a hard deadline, and cleanup that works however the harness
+ends, killed included.
+
+Stop only the process you started, through its handle or its id, never
+by name: the operator may be playing another `stretto.exe`.
 
 ```
-taskkill //F //IM stretto.exe     # the unconditional cleanup (Git Bash)
-taskkill /F /IM stretto.exe       # (cmd / PowerShell)
+taskkill //F //PID <pid>          # Git Bash
+taskkill /F /PID <pid>            # cmd / PowerShell
 ```
 
-`scripts/windows_smoke.py` enforces this with per-phase timeouts and a
-`finally:` taskkill. Do not write a synth-spawning check without one.
+`scripts/windows_smoke.py` enforces this with per-phase timeouts, stops
+each process it started, and runs inside a job object that Windows ends
+together with the script. Do not write a synth-spawning check without a
+deadline and a cleanup like these.
 
 ## 1. Build
 
@@ -54,10 +60,16 @@ Covers, each with observable pass/fail and a deadline:
 | 5 | waveOut live smoke | `--no-ui` survives 6 s (device opened, no crash), then is terminated BY THE HARNESS (expected — TerminateProcess, no exit-code assertion) |
 | 6 | Real-console UI (needs pywinpty) | ConPTY session: ANSI escapes + rich status panel render (`stretto` + `scale`, UI mode engaged, not degrade); `?` shows the help overlay, `?` again closes it; `s` then `q` → clean exit 0; resume line contains `--seed` and `--scale lydian` |
 | 7 | NO_COLOR (needs pywinpty) | ConPTY with NO_COLOR=1: status panel renders with zero SGR sequences; `q` exits 0 |
+| 8, 9 | `q` and Ctrl+Break overlap | in a console without a window, both orders: the process waits for the running restore, ends, and the console modes and code page are back |
+| 10 | Console closed | pseudo-console closed while playing, alone and overlapping a quit in both orders: the process ends by itself |
+
+Sections 8 and 9 force the overlap in the shipped exe by pausing its
+main and console threads from outside. The break goes only to the
+process group of the exe they started.
 
 ## 2b. CI variant (079)
 
-`.github/workflows/windows-smoke.yml` runs ALL seven sections weekly
+`.github/workflows/windows-smoke.yml` runs ALL ten sections weekly
 (Mon 05:17 UTC), on manual dispatch, and on pushes to main touching the
 Windows/UI surface. Two jobs:
 

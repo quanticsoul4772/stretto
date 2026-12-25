@@ -33,7 +33,9 @@ static DWORD g_old_in_mode  = 0;
 static DWORD g_old_out_mode = 0;
 static HANDLE g_hin  = NULL;
 static HANDLE g_hout = NULL;
-static LONG win_term_saved = 0;
+static int win_term_saved = 0;
+static int win_raw_started = 0;      /* restore_lock can be used */
+static CRITICAL_SECTION restore_lock;
 static UINT g_old_cp = 0;
 static int win_utf8 = 0;
 #endif
@@ -520,6 +522,8 @@ void ui_term_raw_mode(void) {
         return;
     }
     restore_skip = no_color_enabled() ? 4 : 0;
+    InitializeCriticalSection(&restore_lock);
+    win_raw_started = 1;
     win_term_saved = 1;
     /* Code page 65001 for the braille; restore mode puts the old one
        back. */
@@ -547,8 +551,14 @@ void ui_term_raw_mode(void) {
 }
 
 void ui_term_restore_mode(void) {
-    /* Once only: Ctrl+Break restores from its own thread. */
-    if (InterlockedExchange(&win_term_saved, 0)) {
+    /* q, Ctrl+Break and closing the window restore from different
+       threads, and each ends the process afterwards. So the second one
+       waits here until the first has finished, then finds nothing left
+       to do. The holder waits only for the console thread, which never
+       takes this lock. */
+    if (!win_raw_started) return;
+    EnterCriticalSection(&restore_lock);
+    if (win_term_saved) {
         if (con_thread) {
             /* The handle stays set: anything still posted goes nowhere. */
             EnterCriticalSection(&con_lock);
@@ -563,7 +573,9 @@ void ui_term_restore_mode(void) {
         SetConsoleMode(g_hin, g_old_in_mode);
         SetConsoleMode(g_hout, g_old_out_mode);
         if (win_utf8) SetConsoleOutputCP(g_old_cp);
+        win_term_saved = 0;
     }
+    LeaveCriticalSection(&restore_lock);
 }
 
 static int term_utf8(void) { return win_utf8; }

@@ -113,5 +113,5 @@ jobs:
           pip install pywinpty sounddevice
           python -m sounddevice
           python -c "import sounddevice as sd; assert any(d['max_output_channels'] > 0 for d in sd.query_devices()), 'no output endpoint'"
-      - name: Run Windows smoke (sections 1-7)
+      - name: Run Windows smoke (all ten sections)
         run: python scripts/windows_smoke.py
