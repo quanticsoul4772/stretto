@@ -154,12 +154,12 @@ Listener runs `synth --midi-list-devices` to see a numbered list of available MI
 
 ### Measurable Outcomes
 
-- **SC-001**: Pressing a single key on a connected USB MIDI controller while the synth runs with `--midi` produces an audible note within one audio buffer (~21 ms). **VALIDATED** by listening.
+- **SC-001**: Pressing a single key on a connected USB MIDI controller while the synth runs with `--midi` produces an audible note within one audio buffer (~21 ms). **NOT MET on Linux as worded**: the note is in the next buffer rendered (~21 ms), but it is heard about 0.3 s after the key (measured 2026-12-25: 301-320 ms), because PulseAudio is asked for a 300 ms queue. Not measured on Windows, where about 85 ms are queued.
 - **SC-002**: 4-seed 16-second renders with `--no-midi` produce byte-identical sha256 hashes to the current golden (i.e., the baseline regression still passes). **VALIDATED** by `make test`.
 - **SC-003**: Windows packed binary stays ≤48 KB on every PR. **VALIDATED** by `make win && make winpack`.
 - **SC-004**: ≥90% line coverage on any new module under `tests/unit/`. **VALIDATED** by `make coverage`.
 - **SC-005**: ≥4 new tests in `tests/unit/test_midi.c` covering scale-degree mapping, velocity scaling, CC mapping, ring buffer enqueue/dequeue, channel filtering. **VALIDATED** by `make test-unit`.
-- **SC-006**: Smoke test that opens a virtual MIDI loopback device and verifies a Note On produces non-zero audio in ≤1 second. **VALIDATED** by `make test-smoke` (with a new loopback setup step on Linux only).
+- **SC-006**: Smoke test that opens a virtual MIDI loopback device and verifies a Note On produces non-zero audio in ≤1 second. **VALIDATED** by `tests/midi_live.py`, in CI on every PR (Linux only).
 - **SC-007**: Live keystroke handling continues to work when `--midi` is set (both code paths share `keys_dispatch`-style state updates). **VALIDATED** by `tests/unit/test_keys.c` continuing to pass.
 
 ## Assumptions

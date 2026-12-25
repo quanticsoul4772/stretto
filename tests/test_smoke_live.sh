@@ -353,6 +353,17 @@ def overlay(b):
     if at < 0 or end < 0: return None
     return [line[:26] for line in b[at:end].split(b"\r\n")]
 
+def until(found, seconds=5):
+    """Read until found(everything read so far), or for that long. What
+    did not fit into the terminal comes on the next audio pass, so one
+    drain() can end in the middle."""
+    out = b""
+    end = time.time() + seconds
+    while time.time() < end and not found(out):
+        out += drain()
+        time.sleep(0.02)
+    return out
+
 def slowly(seconds):
     import select
     out = b""
@@ -364,8 +375,7 @@ def slowly(seconds):
     return out
 
 os.write(master, b"?")
-time.sleep(0.5)
-want = overlay(drain())
+want = overlay(until(overlay))
 if not want or len(want) < 18: die("TSTP-PTY-NO-HELP", child)
 os.write(master, b"?")
 time.sleep(1.5)
@@ -381,8 +391,7 @@ time.sleep(0.3)
 os.write(master, b"?")
 time.sleep(0.5)
 os.write(master, b"\x11")
-time.sleep(0.5)
-seen = drain()
+seen = until(lambda b: b.find(FRAME, max(b.find(CLEAR), 0)) > 0)
 if not 0 <= seen.find(CLEAR) < seen.find(FRAME):
     die("TSTP-PTY-HELP-NOT-CLEARED", child)
 
@@ -392,8 +401,8 @@ time.sleep(0.5); drain()
 os.write(master, b"\x1a")
 time.sleep(1); drain()
 os.write(master, b"fg\n")
-time.sleep(1)
-if b"(any key dismisses)" not in drain(): die("TSTP-PTY-NO-HELP-AFTER-FG", child)
+if b"(any key dismisses)" not in until(lambda b: b"(any key dismisses)" in b):
+    die("TSTP-PTY-NO-HELP-AFTER-FG", child)
 os.write(master, b"?")
 time.sleep(0.5); drain()
 

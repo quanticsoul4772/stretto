@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-23
 
-**Status**: Draft
+**Status**: Implemented, except SC-004: draws over 1 ms occur (numbers and causes in plan.md)
 
 **Input**: Replace the live oscilloscope with a phase portrait of Stretto's own audio. The design below is decided.
 
@@ -99,7 +99,7 @@ Each is reported with its measured value.
 - **SC-001**: Bit-exact golden and multi-seed tests pass with no golden regenerated.
 - **SC-002**: All three size caps pass: Windows packed 49 152 B, Linux packed 34 816 B, Linux stripped 57 344 B. No cap is raised; if one would be exceeded, work stops and the numbers are shown.
 - **SC-003**: At 80x24, over 60 s renders of seeds 1, 7, 42 and 1234, on every seed: median share of portrait rows with a lit cell at least 60%; 10th percentile at least 33%; 95th percentile zoom change per frame at most 6%.
-- **SC-004**: Worst-case draw time under 1 ms per frame on the development machine, excluding the terminal write; the write time is reported separately.
+- **SC-004**: Worst-case draw time under 1 ms per frame on the development machine, excluding the terminal write; the write time is reported separately. **NOT MET** (2026-12-25): a draw takes at most 0.23 ms back to back, but single draws in live runs take longer; see plan.md.
 - **SC-005**: No buffer overrun at 120 columns and a very tall terminal.
 - **SC-006**: Unit tests cover silence, full-scale input, braille output, ASCII fallback, NO_COLOR and 1-2 row terminals; the ui.c coverage gate passes.
 - **SC-007**: Linux and Windows builds pass.

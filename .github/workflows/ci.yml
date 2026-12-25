@@ -191,26 +191,14 @@ jobs:
       - name: Multi-seed integration test
         run: make test-multiseed
 
-      - name: Set up a silent audio server and a MIDI loopback
-        # For the live smoke test. The runner has neither. The sequencer
-        # modules are not in the image's kernel package but in
-        # linux-modules-extra; snd-seq-dummy makes the "Midi Through"
-        # port. /dev/snd/seq belongs to root:audio, and a new group
-        # membership would only count from the next login on.
-        run: |
-          sudo apt-get install -y pulseaudio pulseaudio-utils \
-            "linux-modules-extra-$(uname -r)"
-          sudo modprobe snd-seq-dummy
-          sudo chmod a+rw /dev/snd/seq
-          pulseaudio --start --exit-idle-time=-1
-          timeout 10 pactl info
-
-      - name: Live-mode smoke test
-        # Nothing may be skipped here: a skip fails the step.
-        env:
-          STRETTO_REQUIRE_LIVE: 1
-        timeout-minutes: 10
-        run: make test-smoke
+      - name: Live-mode smoke test (in a virtual machine)
+        # The runner's kernel is built without sound, so it has no ALSA
+        # sequencer for the MIDI checks. The script boots Ubuntu's
+        # generic kernel on this machine's files, with a PulseAudio that
+        # has no sound card, and runs `make test-smoke`'s script there.
+        # Nothing may be skipped: a skip fails the step.
+        timeout-minutes: 15
+        run: bash tests/smoke_in_vm.sh
 
       - name: Cross-compile Windows .exe
         run: make win
