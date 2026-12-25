@@ -219,4 +219,6 @@ The following are explicitly outside the baseline. Future specs may add any of t
     on Windows, but neither left enough time for a busy computer.
   - The 30 minutes were repeated with the new queue, in the same way: 1803 s,
     all 1801 s compared are the render, sample for sample. The queue never
-    had to grow (median 66 ms). @WT30@
+    had to grow (median 66 ms). On Windows, 30 minutes in Windows Terminal
+    on a GitHub runner had no gap; there the sound was not compared with a
+    render.

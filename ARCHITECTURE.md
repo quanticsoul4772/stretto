@@ -13,7 +13,7 @@
 
 (Exact packed sizes vary per commit; the authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads, and the three budgets are gated on every push by `tools/size-budget-gate.sh`.)
 
-After the MIDI clean-up (PRs #223 and #224), CI measured on 2026-12-25: stripped 53 248 B (4 096 B under its cap), packed 32 752 B, `stretto.exe` 386 048 B, `stretto.packed.exe` 46 592 B, page headroom 3 460 B.
+With the shorter sound queues (PR #225), CI measured on 2026-12-25: stripped 53 840 B (3 504 B under its cap), packed 32 936 B, `stretto.exe` 386 048 B, `stretto.packed.exe` 46 592 B, page headroom 2 884 B.
 
 ## Spec-kit pipeline
 
@@ -666,8 +666,10 @@ Measured 2026-12-25 with `waveOutGetPosition`, on the development computer unles
 
 - A real key takes about 20 ms more, because the console thread looks for keys every 10 ms and the loop takes them once per buffer.
 - Two buffers are too few, and three are enough only with the higher priority: without it a busy computer has held the loop up for 31 ms (`specs/006-phase-portrait/plan.md`, Draw time).
-- @WT@
-- With every processor of the development computer busy, 30 s each: without the higher priority three buffers had 1 to 4 gaps in each of four runs and four buffers 1 and 3 in two; with it, none in eight runs.
+- The display never interrupted the sound with three buffers: on a GitHub runner with 4 processors and no graphics card, 60 s each, 12 runs in Windows Terminal 1.25 and the classic console (110x35 to 125x43) and 12 in Windows Terminal with four busy processes, all without a gap, although single console writes took up to 82 ms. In one idle run, made before the higher priority was added, one buffer came 23 ms late without being counted as a gap. Two runs of 30 minutes in Windows Terminal, one of them of the final code, had none either.
+- On that runner two buffers had 117 gaps in one run of 5 s and none in the others.
+- There a recording from a virtual sound cable heard the first sound 0 to 24 ms later than `waveOutGetPosition` says, the recorder's own delay included.
+- With every processor of the development computer busy, 30 s each: without the higher priority three buffers had 0 to 4 gaps in each of eight runs, and four buffers 1 and 3 in two; with it, none in eight runs of three.
 
 ## Terminal UI
 

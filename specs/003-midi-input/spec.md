@@ -154,7 +154,7 @@ Listener runs `synth --midi-list-devices` to see a numbered list of available MI
 
 ### Measurable Outcomes
 
-- **SC-001**: Pressing a single key on a connected USB MIDI controller while the synth runs with `--midi` produces an audible note within one audio buffer (~21 ms). **NOT MET as worded**: the note is in the next buffer rendered (~21 ms), but it is heard after @NOTE@ on Linux (recorded in CI, 2026-12-25; 301-320 ms before) and 49 ms on average, 64 ms at most, on Windows (computed from `waveOutGetPosition`, no MIDI device). The rest is the queue of 64 ms that keeps the sound from dropping out; see `specs/001-stretto-baseline/spec.md`.
+- **SC-001**: Pressing a single key on a connected USB MIDI controller while the synth runs with `--midi` produces an audible note within one audio buffer (~21 ms). **NOT MET as worded**: the note is in the next buffer rendered (~21 ms), but it is heard after 48-65 ms on Linux (recorded in CI, 2026-12-25; 301-320 ms before) and 49 ms on average, 64 ms at most, on Windows (computed from `waveOutGetPosition`, no MIDI device). The rest is the queue of 64 ms that keeps the sound from dropping out; see `specs/001-stretto-baseline/spec.md`.
 - **SC-002**: 4-seed 16-second renders with `--no-midi` produce byte-identical sha256 hashes to the current golden (i.e., the baseline regression still passes). **VALIDATED** by `make test`.
 - **SC-003**: Windows packed binary stays ≤48 KB on every PR. **VALIDATED** by `make win && make winpack`.
 - **SC-004**: ≥90% line coverage on any new module under `tests/unit/`. **VALIDATED** by `make coverage`.
