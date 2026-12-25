@@ -96,8 +96,9 @@ static int fake_input(snd_seq_t *s, snd_seq_event_t **e) {
 
 static void send_event(snd_seq_event_t e) {
     fake_events[fake_put % 64u] = e;
-    __atomic_store_n(&fake_put, fake_put + 1u, __ATOMIC_RELEASE);
+    /* The byte first: the worker reads one per event it sees counted. */
     (void)!write(wake[1], "e", 1);
+    __atomic_store_n(&fake_put, fake_put + 1u, __ATOMIC_RELEASE);
 }
 static void send_note(int client) {
     snd_seq_event_t e = { .type = SND_SEQ_EVENT_NOTEON };

@@ -72,7 +72,7 @@ The `trigger_key` / `trigger_channel` fields are needed for Note-Off matching (F
 
 **Decision**: Dynamic link via `-lasound` in the `synth` and `synth_cov` targets. Mirror the existing `-lpulse` pattern at `Makefile:104` and `Makefile:207`. Document the new runtime dep in `README.md` + `quickstart.md` (Phase 1 deliverable). The Windows build needs no change (winmm is already linked at `Makefile:62`).
 
-**Rationale**: Static-linking libasound would add ~1 MB to the binary — blowing the 24 KB / 48 KB budget. Dynamic linking keeps the binary at the existing size (libasound's symbol references become entries in the dynamic loader's table, ~few hundred bytes; the actual libasound.so is loaded at runtime). GitHub Actions `ubuntu-latest` has `libasound2-dev` preinstalled; existing CI runners don't need new apt steps. The smoke test's auto-skip pattern (mirroring `tests/test_smoke_live.sh` which auto-skips when PulseAudio is missing) handles CI runners without libasound without breaking `make test-smoke`.
+**Rationale**: Static-linking libasound would add ~1 MB to the binary — blowing the size budgets. Dynamic linking keeps the binary at the existing size (libasound's symbol references become entries in the dynamic loader's table, ~few hundred bytes; the actual libasound.so is loaded at runtime). GitHub Actions `ubuntu-latest` has `libasound2-dev` preinstalled; existing CI runners don't need new apt steps. (Corrected 2026-12-25: `ci.yml` installs it, on `ubuntu-24.04`.)
 
 **Alternatives considered**:
 - *B: Pure rawmidi (snd_rawmidi_*) instead of sequencer*. Rejected: rawmidi is a byte stream, doesn't include MIDI 1.0 channel/status parsing or system-routing. The sequencer API is the right abstraction for USB-MIDI controllers + virtual loopback.
@@ -98,9 +98,9 @@ The `trigger_key` / `trigger_channel` fields are needed for Note-Off matching (F
    - `load_module snd-seq-dummy` + `modprobe snd-seq-dummy` (or skip if kernel module unavailable)
    - Connect `snd-dummy` MIDI port to a sequencer subscribe
    - Launch `synth --midi --no-ui` in the background
-   - `amidi -d -p <client>:<port> -s <NoteOn hex>` to send a Note On
+   - Send a Note On (as built, 2026-12-25: `tests/midi_live.py` through libasound; `amidi` only reaches hardware ports)
    - Capture 1 s of audio, verify non-zero RMS
-   - Auto-skip the entire step if `amidi` or `snd-seq-dummy` is unavailable (echo `[skip] MIDI loopback not available`, exit 0)
+   - Skip the step where the loopback is missing. In CI it runs in a virtual machine (`tests/smoke_in_vm.sh`), because the runner's kernel has no sound support, and a skip is a failure
 
 3. **Existing tests, no change**:
    - `tests/test_bitexact.sh` (FR-053) — already validates byte-identity for `--no-midi` (no MIDI thread spawned, no callback registered → identical to baseline)
@@ -119,7 +119,7 @@ The `trigger_key` / `trigger_channel` fields are needed for Note-Off matching (F
 
 ## D7. Binary size impact estimate
 
-**Decision**: Expected stripped Linux binary add: **~3-5 KB (M2 fix — original ~1.5-2.5 KB estimate undercounted the dispatch module's weight; `audio_midi.c`'s SPSC-ring + dispatch + CC_MAP lookup + channel-filter + list-devices + `--no-midi` short-circuit logic is heavier than originally assumed)**. Expected Windows packed add: **~4-6 KB** (M2 fix). Both still well within the budget headroom: ~21 KB Linux headroom against the 24 KB soft target; ~24 KB Windows headroom against the 48 KB hard limit.
+**Decision**: Expected stripped Linux binary add: **~3-5 KB (M2 fix — original ~1.5-2.5 KB estimate undercounted the dispatch module's weight; `audio_midi.c`'s SPSC-ring + dispatch + CC_MAP lookup + channel-filter + list-devices + `--no-midi` short-circuit logic is heavier than originally assumed)**. Expected Windows packed add: **~4-6 KB** (M2 fix). Both were within the budgets of the time (24 KB Linux, 48 KB Windows). Measured sizes are in tasks.md, T044 and T045.
 
 **Rationale**:
 - `audio_midi.h` (~40 lines, no executable code)

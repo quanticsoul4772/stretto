@@ -367,9 +367,12 @@ def main():
         report("every line is '<index> <name>'",
                all(re.fullmatch(r"\d+ \S.*", ln) for ln in devices),
                f"{len(devices)} device(s)")
-        r = run(["--midi", "999", "--no-ui"])
-        report("--midi 999 fails loud",
-               r.returncode == 1 and b"index 999 unavailable" in r.stderr)
+        try:
+            r = run(["--midi", "999", "--no-ui"], timeout=10)
+            report("--midi 999 fails loud",
+                   r.returncode == 1 and b"index 999 unavailable" in r.stderr)
+        except subprocess.TimeoutExpired:       # run() has ended it
+            report("--midi 999 fails loud", False, "it played instead")
     else:
         report("zero-device notice",
                b"no MIDI input devices found" in r.stderr)

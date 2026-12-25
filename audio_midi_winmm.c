@@ -12,8 +12,9 @@
  * Status bytes count channels 0..15, midi_event_t 1..16: each parser
  * branch adds 1.
  *
- * Shutdown: audio_midi_winmm_close clears g_run, so a callback still
- * under way does nothing, then midiInStop, midiInReset, midiInClose.
+ * Shutdown: audio_midi_winmm_close clears g_run, so that later callbacks
+ * do nothing, then midiInStop, midiInReset, midiInClose. Only the tests
+ * call it; the synth just exits.
  *
  * Unplugging (FR-034): no more messages arrive. Nothing is reopened, the
  * music plays on, and CC values stay.
