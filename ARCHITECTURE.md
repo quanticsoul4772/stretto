@@ -13,7 +13,7 @@
 
 (Exact packed sizes vary per commit; the authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads, and the three budgets are gated on every push by `tools/size-budget-gate.sh`.)
 
-With the phase portrait, a local build on 2026-12-25 measured: stripped 56 704 B (640 B under its cap), packed 32 188 B, `stretto.exe` 402 944 B, `stretto.packed.exe` 46 080 B, page headroom 3 120 B.
+After the MIDI clean-up of PR #223, CI measured on 2026-12-25: stripped @LS@ B (@LF@ B under its cap), packed @LP@ B, `stretto.exe` @WS@ B, `stretto.packed.exe` @WP@ B, page headroom @PG@ B.
 
 ## Spec-kit pipeline
 
@@ -193,7 +193,7 @@ gen_step ──► voice_pool_trigger_role/_drum ──► Voice[0..10]
 
 Voice stealing (`pick_slot_range`) only searches within a role's reserved range, so a chord trigger never displaces a bass voice. Drum slots are dedicated per drum type — no stealing inside the kit.
 
-MIDI Note On bypasses the role-slot ranges entirely: `voice_pool_trigger_midi` walks the full `N_VOICES` pool directly (per Clarifications 2026-07-06 Q1, polyphonic with voice-stealing — first `ENV_OFF`, then oldest in release, then oldest regardless) so a MIDI-held chord never displaces a generative bass voice and vice versa. The two schedulers share the slot array but not the slot-selection rules. Identification for Note Off matching is via the `trigger_key` / `trigger_channel` discriminator on each `Voice` (zero-byte struct growth; preflight D4 reuses two bytes of `_glide_pad`).
+MIDI Note On bypasses the role-slot ranges entirely: `voice_pool_trigger_midi` walks the full `N_VOICES` pool directly (per Clarifications 2026-07-06 Q1, polyphonic with voice-stealing — first `ENV_OFF`, then longest in release, then triggered longest ago: every trigger - role, drum and MIDI - stamps its slot with a running number, because `env_time` starts again in every phase). With the pool full, a key can therefore take a generative voice, and a generative trigger can take a held key in its own slots. The two schedulers share the slot array but not the slot-selection rules. Identification for Note Off matching is via the `trigger_key` / `trigger_channel` discriminator on each `Voice` (zero-byte struct growth; preflight D4 reuses two bytes of `_glide_pad`).
 
 The chord row's synthesis method is chosen per section by `section_chord_voice_type` (wavetable in INTRO/RESOLVE, additive in BODY, FM in TENSION). Which roles are *audible* is gated by the per-section voice-family mask (`section_voice_mask`) — see [Song-section state machine](#song-section-state-machine).
 
@@ -660,9 +660,10 @@ The phase portrait reduces each buffer to mono, `(L + R) >> 1`, through a one-po
 | Target | Scope |
 |---|---|
 | `make test` | CLI contract (`tests/test_cli.sh`: help/version/usage errors, stdout render, preset flags, no-server UX, offline install.sh, man page) + bit-exact regression (render 16 s at `--seed 0` twice, byte-compare, sha256 against `golden/regression_16s.sha256`) + the Constitution↔Makefile bridge and amend regression suites + the size-budget-gate fixture suite (`tests/test_size_budget_gate.sh`). |
-| `make test-unit` | 265 unit tests across the `tests/unit/test_*.c` files (arena, effects, voice, gen, lsystem, midi, chord_progression, section, density, motif, mixer, wav, keys, resume, main, ui) using the hand-rolled framework in `tests/unit/test.h`. |
+| `make test-unit` | 287 unit tests across the `tests/unit/test_*.c` files (arena, effects, voice, gen, lsystem, midi, chord_progression, section, density, motif, mixer, wav, keys, resume, main, ui) using the hand-rolled framework in `tests/unit/test.h`. |
 | `make test-multiseed` | Renders 4 s at seeds 0 / 1 / 42 / 12345, asserts each is deterministic across runs, asserts all four produce distinct sha256s, asserts each render's peak / clip count / spectral centroid / zero-crossing rate land within sane bounds (RMS is reported but not gated, since the randomized INTRO palette varies loudness), then matches each hash against `golden/regression_multiseed.sha256.txt`. |
-| `make test-smoke` | Checks that the terminal is restored on exit, which needs no audio. Then, unless there is no PulseAudio: spawns `./synth --no-ui` under a 2 s timeout (pass on exit 0 / 124 / 143; fail on segfault) and runs the PTY checks. |
+| `make test-smoke` | Checks that the terminal is restored on exit, which needs no audio. Then, into a null sink of its own: plays `./synth --no-ui` for 2 s and ends it with SIGTERM (exit code and resume line), runs the PTY checks, and the MIDI checks of `tests/midi_live.py`, which compare the recorded sound with a render of the same seed: a Note On through the ALSA sequencer must be heard within 1 s, and unplugging virtual keyboards must not disturb the rest. What is missing (PulseAudio, sequencer, numpy) is skipped. CI runs it in a virtual machine with a sound-capable kernel (`tests/smoke_in_vm.sh`), where a skip is a failure. |
+| `tests/test_no_todo.sh` | Part of `make test`: no `TODO` or `FIXME` in the code. |
 | `make coverage` | Rebuilds instrumented (`-fprofile-arcs -ftest-coverage`), runs the regression + unit suites, prints per-file line coverage via `gcov`. |
 | `make test-asan` | ASan + UBSan over the unit suite + a 30 s render, in its own `build_san/` tree. UB is FATAL (`-fno-sanitize-recover`) so CI cannot green-light a report-and-continue; LSan is off (no malloc in the synth; alsa-lib's config cache is a known false positive). Runs as its own CI job. |
 
@@ -683,14 +684,14 @@ Line coverage, measured (CI run 30784977189; gcov for C modules, kcov for Zig �
 | `motif.zig` | 100% of 60 (kcov) | ≥95% |
 | `mixer.c` | 100% of 12 (gcov) | ≥95% |
 | `wav.c` | 100% of 48 (gcov) | ≥90% |
-| `main.c` | 99.33% of 150 (gcov, identical on CI and WSL; argv parse + error paths + dispatch driven by `tests/unit/test_main`'s fork harness over `stretto_main`, `audio_play` stubbed to a sentinel exit; the one uncovered line is the env-symmetric list-devices branch) | ≥99% |
-| `audio_midi.c` | 93.14% of 102 (gcov; CC dispatch + bounds/channel guards + sustain/All-Notes-Off + ring buffer + opt-out + the 50k-event fuzz; 36 unit tests in `tests/unit/test_midi.c`) | ≥90% |
+| `main.c` | 99.35% of 155 (gcov, identical on CI and WSL; argv parse + error paths + dispatch driven by `tests/unit/test_main`'s fork harness over `stretto_main`, `audio_play` stubbed to a sentinel exit; the one uncovered line is the env-symmetric list-devices branch) | ≥99% |
+| `audio_midi.c` | @COV@ (gcov; 46 unit tests in `tests/unit/test_midi.c`) | ≥90% |
 | `ui.c` | 92.93% of 467 (gcov, local build of 2026-12-25; draw/write/degrade/signal paths fork-driven by `tests/unit/test_ui.c` — a signal-death child never flushes gcov counters, so the handler lines are carried by a retrieved-handler-on-SIGWINCH fork; the 33 uncovered lines are TTY-only termios bodies + `die_sys`) | ≥92% |
 | `keys.c` | 100% of 83 (gcov; fully driven by `test_keys`/`test_resume`) | ≥100% |
-| `audio_pulse.c`, `audio_midi_linux.c` | — | excluded (require a live audio server / ALSA sequencer — listed in `Makefile` `COV_SRCS_INTERACTIVE`) |
-| `audio_midi_winmm.c` | — | platform-gated (Windows cross-compile only via `x86_64-w64-mingw32-gcc`; the Linux CI runner does not produce `audio_midi_winmm.o`, so it is implicitly excluded from `COV_SRCS_MEASURED` without needing an interactive-source listing) |
+| `audio_pulse.c`, `audio_midi_linux.c` | — | not measured (listed in `Makefile` `COV_SRCS_INTERACTIVE`); played live in CI by the smoke test, and `audio_midi_linux.c` has unit tests against a stand-in sequencer (`tests/unit/test_midi_linux.c`) |
+| `audio_midi_winmm.c` | — | not measured; unit tests on Linux against stand-ins for the `midiIn*` calls (`tests/unit/test_midi_winmm.c`) |
 
-Total: 265 unit tests across 16 modules (the MIDI suite covers: US1 scale-degree + octave clamp + velocity + voice-stealing + no-midi byte-identity, US2 CC dispatcher + multi-CC additive composition + reserved-CC no-op slots + sustain pedal + All Notes Off, US3 channel filter + enumeration + wildcard sentinel, plus the malformed-channel guard and the deterministic 50k-event fuzz).
+Total: 287 unit tests in 18 files (the MIDI suite covers: US1 scale-degree + octave clamp + velocity + voice-stealing + no-midi byte-identity, US2 CC dispatcher + multi-CC additive composition + reserved-CC no-op slots + sustain pedal + All Notes Off, US3 channel filter + enumeration + wildcard sentinel, plus the malformed-channel guard and the deterministic 50k-event fuzz).
 
 The coverage build (`make coverage`) writes every artifact (instrumented `.o`, `.gcno`, `.gcda`, `synth_cov`, `.cov` test binaries) into `build_cov/` so it does not clobber the normal build. `make coverage` and `make test-unit` can be alternated freely without `make clean`. CI's "Coverage gates" step parses the per-file numbers and fails if any drop below the gate.
 
@@ -740,7 +741,7 @@ ci.yml defines two jobs. The `sanitizers` job (066) is a single `make test-asan`
 | 6 | Bridge regression test (Constitution↔Makefile) | `bash tests/test_spec_budget_check.sh` — 5 scenarios / 9 sub-checks. Pre-flight for the Binary size budget gate (step 16). |
 | 7 | Amend helper regression test (Constitution↔Makefile) | `bash tests/test_spec_budget_amend.sh` — 6 scenarios / 21 sub-checks |
 | 8 | Size budget gate regression test | `bash tests/test_size_budget_gate.sh` — synthetic binary-sizes.txt fixtures over every gate path incl. the page-cliff ADVISORY (066) |
-| 9 | Unit tests | `make test-unit` (256 tests across 16 modules) |
+| 9 | Unit tests | `make test-unit` (287 tests) |
 | 10 | Multi-seed integration test | `make test-multiseed` |
 | 11 | Live-mode smoke test (without PA: only the restore check) | `make test-smoke` |
 | 12 | Cross-compile Windows .exe | `make win` |

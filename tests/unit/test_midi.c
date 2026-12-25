@@ -17,6 +17,37 @@
 
 #include <stdint.h>
 
+static void send_cc(uint8_t cc, uint8_t value) {
+    midi_event_t ev = { .type = MIDI_EVENT_CC, .channel = 1,
+                        .key = cc, .value = value };
+    audio_midi_enqueue(&ev);
+    audio_midi_drain();
+}
+
+/* The cutoff starts at 200, above the 30..180 a knob or key can set. Up
+   must not make it darker by clamping it to 180. Down takes it into the
+   range, and from then on the range holds.
+   First in this file: nothing can set the cutoff to 200 again. */
+TEST(midi_cc_cutoff_from_its_default) {
+    test_init_synth();
+    ASSERT_EQ(voice_get_cutoff(), 200);
+    audio_midi_init(0);
+    send_cc(1, 64);
+    ASSERT_EQ(voice_get_cutoff(), 200);
+    send_cc(1, 65);
+    ASSERT_EQ(voice_get_cutoff(), 200);
+    send_cc(1, 127);
+    send_cc(1, 64);
+    ASSERT_EQ(voice_get_cutoff(), 200);
+    send_cc(1, 40);
+    ASSERT_EQ(voice_get_cutoff(), 200 - 24);
+    send_cc(1, 64);
+    ASSERT_EQ(voice_get_cutoff(), 180);
+    send_cc(1, 40);
+    ASSERT_EQ(voice_get_cutoff(), 200 - 24);
+    audio_midi_init(-1);
+}
+
 /* ---- T015 + T017 helpers: scale-degree + octave offset per FR-010 ----
  *
  * FR-010 formula (per data-model.md Entity 4 + tasks.md T015 / T017):
@@ -287,7 +318,7 @@ TEST(midi_voice_stealing_prefers_a_released_note) {
     for (int n = 0; n < 2000; n++) voice_pool_mix();
     voice_pool_trigger_midi(80, 100, 1);
     static const uint8_t others[] = { 61, 62, 63, 64, 66, 67, 68, 69, 70, 80 };
-    ASSERT_TRUE(left_after_releasing(others, 10) != 0u);    /* 60 lives */
+    ASSERT_EQ(left_after_releasing(others, 10), 1u << 0);   /* 60 lives */
 }
 
 /* The generator's own triggers count as new as well: slot 0 (key 60) and
@@ -674,13 +705,6 @@ TEST(midi_cc_multi_sums_additive_to_cutoff) {
 
 /* FR-020/FR-022: a knob has one position. Its message says where it is
    now, so repeating it changes nothing and turning back undoes it. */
-static void send_cc(uint8_t cc, uint8_t value) {
-    midi_event_t ev = { .type = MIDI_EVENT_CC, .channel = 1,
-                        .key = cc, .value = value };
-    audio_midi_enqueue(&ev);
-    audio_midi_drain();
-}
-
 TEST(midi_cc_repeated_message_does_not_add_up) {
     test_init_synth();
     reset_cc_targets_to_interior();         /* cutoff 80 */
@@ -744,21 +768,6 @@ TEST(midi_cc_value_stays_after_close) {
     audio_midi_init(0);
     send_cc(1, 64);
     ASSERT_EQ(voice_get_cutoff(), 80 + 36);
-    audio_midi_init(-1);
-}
-
-/* The untouched cutoff default (200) lies above the knob range. A knob
-   in the middle asks for no change, so it must not pull it down. */
-TEST(midi_cc_centre_changes_nothing) {
-    test_init_synth();
-    audio_midi_init(0);
-    reset_cc_targets_to_interior();
-    cc_snapshot_t before = snapshot_cc_params();
-    send_cc(1, 64);
-    send_cc(91, 64);
-    ASSERT_EQ(memcmp(&before, &(cc_snapshot_t){0}, sizeof before) != 0, 1);
-    ASSERT_EQ(voice_get_cutoff(), before.cutoff);
-    ASSERT_EQ(reverb_get_wet(), before.reverb_wet);
     audio_midi_init(-1);
 }
 

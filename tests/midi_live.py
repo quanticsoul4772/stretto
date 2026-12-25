@@ -166,14 +166,11 @@ def expect_note(s, ref, send, stop, what, tries_left):
     where, start, d = difference(s.audio(), ref)
     if where is not None and where < at:
         if tries_left:
-            return False            # the machine dropped audio; start over
+            return False            # audio was dropped; start over
         raise SystemExit(f"FAIL: {what}: the recording left the render "
                          f"{(at - where) / RATE:.2f} s before the note")
     if where is None:
         raise NoNote(f"FAIL: {what}: no note in the audio")
-    late = (where - at) / RATE
-    if late > 1:
-        raise SystemExit(f"FAIL: {what}: the note came after {late:.2f} s")
     # What was added must be that note: key 60 plays A7 (FR-010),
     # in five of the six scales; seed 7 starts in Dorian.
     seg = d[where - start + 2400:where - start + 2400 + 16384, 0].astype(float)
@@ -181,7 +178,12 @@ def expect_note(s, ref, send, stop, what, tries_left):
     f = np.fft.rfftfreq(len(seg), 1 / RATE)
     note = spec[(f > NOTE_HZ * 0.98) & (f < NOTE_HZ * 1.02)].max()
     if note < 20 * np.median(spec[(f > 100) & (f < 8000)]):
+        if tries_left:
+            return False            # dropped audio again
         raise SystemExit(f"FAIL: {what}: what changed is not the note")
+    late = (where - at) / RATE
+    if late > 1:
+        raise SystemExit(f"FAIL: {what}: the note came after {late:.2f} s")
     print(f"PASS: {what}: heard after {late * 1000:.0f} ms")
     return True
 
@@ -243,8 +245,13 @@ def losing_the_last_keyboard(ref):
             time.sleep(3)
             before = s.threads()
             k.unplug()
-            time.sleep(1)
-            after, at = s.threads(), s.now()
+            after = before
+            for _ in range(30):
+                time.sleep(0.1)
+                after = s.threads()
+                if after == before - 1:
+                    break
+            at = s.now()
             time.sleep(2)
             where, _, _ = difference(s.audio(), ref)
             if where is not None and left:

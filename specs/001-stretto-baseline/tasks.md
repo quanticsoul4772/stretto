@@ -39,7 +39,8 @@ the task asks for exists. These seven are not true as written:
 | T050 | `t` changes the filter mode. Motifs are captured and replayed by themselves. |
 | T066 | No placeholders or stubs are left, but `(void)` still marks parameters that a callback has to take and does not use. |
 
-Also different by now: T038 and T039 fill the buffers from a loop, not from
+Also different by now: T040's `gen.c` is `gen.zig`, which reads the clock
+once, at the start, when there is no seed; T038 and T039 fill the buffers from a loop, not from
 a callback; T051's oscilloscope became the phase portrait
 (`specs/006-phase-portrait`); T057 measures `ui.c` and `keys.c` too, and Zig
 with kcov; T061's limit is 56 KB and enforced by CI; T065 looks for `TODO`
