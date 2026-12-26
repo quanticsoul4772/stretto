@@ -211,7 +211,8 @@ On Linux, the first non\-empty one selects braille output when it names
 UTF\-8; otherwise the portrait is drawn in ASCII.
 .SH EXIT STATUS
 0 on success; 1 on usage or runtime errors (unknown flags,
-out\-of\-range values, unopenable output, unavailable MIDI device).
+out\-of\-range values, unopenable output, unavailable MIDI device,
+sound server or device gone while playing).
 Termination by SIGINT, SIGPIPE, or SIGTERM is reported by the shell as
 130, 141, or 143 respectively.
 .SH EXAMPLES

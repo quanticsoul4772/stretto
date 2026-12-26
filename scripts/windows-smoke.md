@@ -69,7 +69,7 @@ process group of the exe they started.
 
 ## 2b. CI variant (079)
 
-`.github/workflows/windows-smoke.yml` runs ALL ten sections weekly
+`.github/workflows/windows-smoke.yml` runs ALL eleven sections weekly
 (Mon 05:17 UTC), on manual dispatch, and on pushes to main touching the
 Windows/UI surface. Two jobs:
 

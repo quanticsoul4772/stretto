@@ -1,5 +1,12 @@
 # Changelog
 
+## Recent: when the sound goes away (131)
+
+- **No sound asked for** (Linux: the device is suspended or the sound server hangs; Windows: a buffer never finishes): keys work, `q` and Ctrl-C included, and what they change is shown. Before, the synth did not react to any key.
+- **The sound server is gone** (Linux): the synth prints `no sound output` with the reason and the resume line, after restoring the terminal, and exits 1. Before, the resume line was missing.
+- **The sound device is gone** (Windows): the same, with `the sound device is gone`. Before, it kept one processor busy at high priority and ignored all keys.
+- Delays, queue sizes and rendered audio are unchanged.
+
 ## Recent: a key is heard sooner (130)
 
 | From a key or note to its sound | before | now |

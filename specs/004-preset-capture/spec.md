@@ -61,7 +61,10 @@ shell history is the preset store; no config parser, no hidden state
   (POSIX), live mode MUST print to stderr one line:
   `resume with: --seed <raw-seed>` followed by ` --<flag> <value>` for each
   parameter the user explicitly set. The raw (pre-hash) seed is stashed for
-  both explicit `--seed` and the clock-derived fallback.
+  both explicit `--seed` and the clock-derived fallback. (Amended
+  2026-12-25: also when the sound server (Linux) or device (Windows) is
+  gone, after the reason and with exit code 1; and `q` works while the
+  server or device asks for no sound.)
 - **FR-111**: Only *user-set* parameters appear (CLI flag or live key —
   dirty bits marked at those call sites). Internal `mutate()` drift is
   NEVER captured: `--seed` alone reproduces drift from bar 0, and printing

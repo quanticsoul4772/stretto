@@ -11,7 +11,9 @@
 #   1. ./synth --no-ui runs, and SIGTERM prints the resume line
 #   2. the terminal survives SIGTERM, q and Ctrl-Z
 #   3. the first sound comes within 1 s, and the queue grows when it
-#      runs dry (tests/midi_live.py sound)
+#      runs dry; keys work while the sound device is suspended or the
+#      server hangs, and a server that is gone is an error
+#      (tests/midi_live.py sound)
 #   4. MIDI (tests/midi_live.py midi): a Note On sent through the ALSA
 #      sequencer is heard within 150 ms, and unplugging keyboards
 #
@@ -481,7 +483,7 @@ fi
 # ----- First sound and queue (specs/001 SC-001, SC-007) -----
 if python3 -c 'import numpy' 2>/dev/null; then
     echo "=== first sound and queue ==="
-    timeout -k 5 120 python3 tests/midi_live.py sound
+    timeout -k 5 180 python3 tests/midi_live.py sound
 else
     skip "python3-numpy unavailable; first sound and queue not checked"
 fi
