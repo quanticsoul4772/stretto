@@ -152,13 +152,13 @@ While listening, the user adjusts tempo, gate density, filter cutoff/resonance, 
 
 ### Measurable Outcomes
 
-- **SC-001**: Listener launches `./synth` and hears continuous, evolving music within 1 second; the music does not silence, crash, or saturate within 30 minutes of unattended runtime. **MET for the 30 minutes** (2026-12-25, see the end of this file).
+- **SC-001**: Listener launches `./synth` and hears continuous, evolving music within 1 second; the music does not silence, crash, or saturate within 30 minutes of unattended runtime. **MET** (2026-12-25, see the end of this file; the first sound comes later than 1 second when every processor is busy).
 - **SC-002**: Two `--seed N` renders of equal length produce byte-identical sha256 hashes.
 - **SC-003**: A 4-second render's peak amplitude is between 500 and 32 767 (exclusive of full-scale), clip count is below 100 samples, spectral centroid is within [100, 5000] Hz, and zero-crossing rate is within [0.01, 0.30]. (RMS varies by INTRO palette — masked intros measure ~500–700, full sections ~1000–1300 — and is reported rather than gated.)
 - **SC-004**: The packed Windows binary is ≤48 KB on every CI run (last measured ~37 KB; headroom maintained for future features).
 - **SC-005**: 100 % of merged PRs pass CI's bit-exact regression, multi-seed integration, smoke test, per-file coverage gates, and Windows cross-compile + UPX pack.
 - **SC-006**: A new listener who plays `./synth` for at least 10 minutes can identify at least one section change (audibly) and at least one repeated melodic phrase (audibly) without instruction.
-- **SC-007**: Live-mode key responses are perceptible within one buffer (~21 ms) of the keypress. **Not so on Linux**: a key changes the next buffer that is rendered, but about 300 ms of sound are already queued at PulseAudio. (Measured for MIDI notes, which take the same way: 301-320 ms.)
+- **SC-007**: Live-mode key responses are perceptible within one buffer (~21 ms) of the keypress. **NOT MET as worded**: a key is in the next buffer rendered, but is heard after 49-68 ms on Linux and 58 ms (median) on Windows (2026-12-25, see the end of this file).
 
 ## Assumptions
 
@@ -199,4 +199,26 @@ The following are explicitly outside the baseline. Future specs may add any of t
   - Silence: none, not even for 0.1 s.
   - Clipping: none. The peak is 10,508 of 32,767.
   - Memory: 6404 KB at the start, 6464 KB at the end.
-  - Not measured: how soon the first sound comes ("within 1 second").
+  - How soon the first sound comes was measured later, see below.
+
+- **2026-12-25** - First sound and key delay (SC-001, SC-007), after the
+  sound queues were made shorter:
+  - First sound, Linux: 16-21 ms after starting `./synth`, recorded from a
+    null sink that was already running. An idle null sink can take up to 2 s
+    to wake up; a real sound card was not measured.
+  - First sound, Windows: 0.3 s on the development computer, 0.03-0.2 s on a
+    GitHub runner. With every processor busy it took 1.1 to 1.8 s.
+  - 8 of 304 seeds begin with 1 to 4 s of silence. Live playback skips it.
+  - Key to sound, Linux: 49-68 ms in six recordings, with the display on a
+    240x60 terminal. Before: about 320 ms in the same test, 440 ms without a
+    recorder, which shortens the server's buffer.
+  - Key to sound, Windows: median 58 ms, at most 79 ms. Before: 99 and 120 ms.
+  - 21 ms is not reachable with buffers of 1024 frames: a key waits for the
+    next buffer to begin, and that one behind those already queued. With the
+    shortest queues that played cleanly the mean was 42 ms on Linux and 27 ms
+    on Windows, but neither left enough time for a busy computer.
+  - The 30 minutes were repeated with the new queue, in the same way: 1803 s,
+    all 1801 s compared are the render, sample for sample. The queue never
+    had to grow (median 66 ms). On Windows, 30 minutes in Windows Terminal
+    on a GitHub runner had no gap; there the sound was not compared with a
+    render.

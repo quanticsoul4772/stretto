@@ -8,7 +8,7 @@ A generative music synthesizer. Plays live on Linux (PulseAudio/PipeWire) or Win
 | Linux `synth.packed` (UPX) | ~31 KB | 34 KB |
 | Windows `stretto.exe` (stripped + UPX) | ~45 KB | 48 KB |
 
-Measured 2026-12-25 (CI): 53 248 B stripped, 32 752 B packed, 46 592 B Windows packed. The authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads.
+Measured 2026-12-25 (CI): 53 840 B stripped, 32 936 B packed, 46 592 B Windows packed. The authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads.
 
 ## Install
 
@@ -220,6 +220,12 @@ A knob adds `(V - 64) * scale` to its target: the middle changes nothing, repeat
 
 When a keyboard is unplugged mid-session, any others keep playing (Linux). The synth does **not** auto-reconnect. It continues from internal generative state and CC-modulated parameters retain their last value. The audio path is unaffected.
 
+## How quickly it responds
+
+A key or MIDI note is heard after about 60 ms, on Linux and on Windows, plus what the sound system and the card add. The first sound comes well within a second of the start.
+
+On Linux the sound queue starts short and gets longer only when the sound drops out, so a slow system settles where it plays cleanly, at the price of a longer delay. Through WSLg the delay is 0.1 to 0.3 s. For quick playing under Windows use `stretto.exe`.
+
 ## Keyboard controls (live mode)
 
 | Key | Action |
@@ -322,7 +328,7 @@ See `ARCHITECTURE.md` for the detailed walkthrough.
 make test            # CLI contract + bit-exact regression (16 s seed-0 sha256)
                      # + Constitution<->Makefile bridge/amend + size-gate
                      # fixture regression suites
-make test-unit       # 287 unit tests across all pure-synth modules + keys + MIDI + resume
+make test-unit       # 297 unit tests across all pure-synth modules + keys + MIDI + resume
 make test-multiseed  # renders 4 seeds, checks determinism + audio bounds + golden
 make test-smoke      # terminal restored on exit; with audio: ./synth for 2 s + PTY checks
 make coverage        # rebuilds with -fprofile-arcs -ftest-coverage and prints
@@ -385,7 +391,7 @@ The spec-kit artifacts (spec, plan, research, tasks, quickstart) live under `spe
 | `tests/test_smoke_live.sh` | Live mode into a silent sink: runs, resume line on SIGTERM, PTY terminal-restore checks, MIDI (`tests/midi_live.py`) |
 | `tests/midi_live.py` | Note On through the ALSA sequencer, found in the recorded sound; unplugging virtual keyboards |
 | `tests/test_no_todo.sh` | No unfinished-work markers in the code |
-| `tests/unit/test_*.c` | 287 unit tests across arena, effects, voice, gen, lsystem, chord_progression, section, density, motif, mixer, wav, keys, midi, resume, main, ui |
+| `tests/unit/test_*.c` | 297 unit tests across arena, effects, voice, gen, lsystem, chord_progression, section, density, motif, mixer, wav, keys, midi, resume, main, ui |
 | `golden/` | Reference hashes for the bit-exact regressions |
 | `.github/workflows/ci.yml` | CI: build, all tests, Windows cross-compile, coverage gates, size gate |
 | `.github/workflows/release.yml` | Tag-triggered release: full gates, installer drift gate, publishes checksummed binaries + `stretto.1` |

@@ -1,5 +1,20 @@
 # Changelog
 
+## Recent: a key is heard sooner (130)
+
+| From a key or note to its sound | before | now |
+|---|---|---|
+| Linux, PulseAudio without a sound card | 0.44 s, up to 0.57 s | 0.07 s, up to 0.08 s |
+| Linux, a device with a fixed 100 ms buffer | 0.40 s | 0.23 s |
+| Linux through WSLg | about 1 s | 0.1 to 0.3 s |
+| Windows, a real key | 0.10 s, up to 0.12 s | 0.06 s, up to 0.08 s |
+
+- **Linux**: the queue starts at 64 ms instead of 300 ms, and PulseAudio no longer adds up to 260 ms of its own. When the sound drops out, the queue doubles, up to 512 ms.
+- **Windows**: three buffers instead of four. The audio thread has a higher priority, so a busy computer no longer causes gaps.
+- **Both**: keys are read right before rendering, not after it. On Linux that also helps MIDI notes.
+- **First sound**: about 1 seed in 40 begins with 1 to 4 s of silence. Live playback now skips that; renders are unchanged.
+- **Tests**: the live test checks the delay of a key and of a note (150 ms), the first sound (1 s) and that the queue grows. The audio loops of both systems have unit tests.
+
 ## Recent: open points of the specs (128)
 
 - **MIDI knobs have one position**: turning a knob up and back now ends where it started, and repeating a value changes nothing. Before, every message added its full amount again. Two knobs on one parameter still add up. Turning a cutoff knob up right after the start no longer closes the filter a little.

@@ -455,7 +455,7 @@ static void con_write(const char *buf, int len) {
 
 /* The console thread. Any console call, a key check included, waits
    while the window repaints or the user selects text, and that can
-   outlast the ~85 ms of queued audio. So in raw mode only this thread
+   outlast the 64 ms of queued audio. So in raw mode only this thread
    touches the console; the audio loop posts to it and never waits.
    con_lock guards everything below and is never held during a console
    call. */

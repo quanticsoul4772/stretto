@@ -25,3 +25,12 @@ void render_chunk(int16_t *out, uint32_t frames) {
     saturate_process(out, frames);
     compressor_process(out, frames);
 }
+
+void render_first(int16_t *out, uint32_t frames) {
+    /* The limit is a safeguard; four seconds is the most seen. */
+    for (uint32_t done = 0; done < 10 * SAMPLE_RATE; done += frames) {
+        render_chunk(out, frames);
+        for (uint32_t i = 0; i < 2 * frames; i++)
+            if (out[i]) return;
+    }
+}

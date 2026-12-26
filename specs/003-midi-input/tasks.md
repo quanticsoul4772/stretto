@@ -122,7 +122,7 @@
 
 **Purpose**: Smoke test, byte-exact verification, coverage gate, README/CHANGELOG, size budget verification. Each task is independent and can run in parallel.
 
-- [X] T039 [P] Make the live smoke test send a note: `tests/midi_live.py`, called by `tests/test_smoke_live.sh`, sends a Note On to the "Midi Through" port of `snd-seq-dummy`, records the synth from a PulseAudio null sink and finds the note (A7 for middle C) within 1 s; the same check without the note must fail. It is skipped where PulseAudio, the sequencer or numpy is missing. In CI it runs in a virtual machine (`tests/smoke_in_vm.sh`), because the runner's kernel has no sound support, and may not be skipped. (Rewritten 2026-12-25: the original text used `amidi`, which cannot address sequencer ports.)
+- [X] T039 [P] Make the live smoke test send a note: `tests/midi_live.py`, called by `tests/test_smoke_live.sh`, sends a Note On to the "Midi Through" port of `snd-seq-dummy`, records the synth from a PulseAudio null sink and finds the note (A7 for middle C) within 1 s (150 ms since the shorter queue); the same check without the note must fail. It is skipped where PulseAudio, the sequencer or numpy is missing. In CI it runs in a virtual machine (`tests/smoke_in_vm.sh`), because the runner's kernel has no sound support, and may not be skipped. (Rewritten 2026-12-25: the original text used `amidi`, which cannot address sequencer ports.)
 - [X] T040 [P] Update `README.md` under the existing `## Specification` section: add a "## MIDI Control Surface" subsection explaining `synth --midi` prerequisite (USB MIDI controller + libasound2-dev on Linux / winmm already linked on Windows), `--midi-list-devices` diagnostic, `--midi-channel N`, and short list of CC bindings from the quickstart CC map.
 - [X] T041 [P] Update `ARCHITECTURE.md` to describe MIDI input as part of the input surface (alongside the existing `keys.c` keyboard dispatcher); add a header-level pointer to `specs/003-midi-input/spec.md` for the capability spec.
 - [X] T042 [P] Update `CHANGELOG.md` with a top entry: `feat(midi): USB-MIDI keyboard input + CC modulation + device listing (003-midi-input)` with a link to the commit hash once the implementation PR lands.
@@ -131,7 +131,7 @@
 - [X] T045 Verify `make win && make winpack`: the packed Windows .exe stays under the 48 KB hard limit (Constitution I). Measured 2026-12-25: 46,592 of 49,152 bytes.
 - [X] T046 Verify `make coverage`: ≥90% line coverage on `audio_midi.c` (FR-054). Measured 2026-12-25: 98.02% of 101 lines. `audio_midi_linux.c` and `audio_midi_winmm.c` are not measured, but have unit tests against stand-ins for ALSA and winmm (`tests/unit/test_midi_linux.c`, `test_midi_winmm.c`), and the first one runs live in CI.
 - [X] T047 Run `make test`, `make test-unit` and `make test-multiseed`: all pass, hashes unchanged (2026-12-25).
-- [X] T048 Run the live smoke test with the loopback: the Note On is heard about 0.3 s after it is sent (2026-12-25, in CI). That is the 300 ms PulseAudio queue; the note is in the next 21 ms buffer that is rendered.
+- [X] T048 Run the live smoke test with the loopback: the Note On is heard about 0.3 s after it is sent (2026-12-25, in CI). That was the 300 ms PulseAudio queue; since the shorter queue it is 48-65 ms.
 - [X] T049 Compare the spec, plan, research, data model, contract and quickstart with the code and correct them (2026-12-25, by hand; see the amendment history of spec.md).
 
 **Checkpoint**: All phases complete; PR ready to open.

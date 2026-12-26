@@ -20,4 +20,24 @@ MMRESULT midiInStart(HMIDIIN h);
 MMRESULT midiInStop(HMIDIIN h);
 MMRESULT midiInReset(HMIDIIN h);
 MMRESULT midiInClose(HMIDIIN h);
+
+/* waveOut, for audio_winmm.c; implemented by test_audio_winmm.c. */
+#define WAVE_FORMAT_PCM 1
+#define WAVE_MAPPER     ((UINT)-1)
+#define CALLBACK_EVENT  0x00050000u
+#define WHDR_DONE       1u
+typedef struct fake_waveout *HWAVEOUT;
+typedef struct { LPSTR lpData; DWORD dwBufferLength, dwFlags; } WAVEHDR;
+typedef struct {
+    WORD  wFormatTag, nChannels;
+    DWORD nSamplesPerSec, nAvgBytesPerSec;
+    WORD  nBlockAlign, wBitsPerSample;
+} WAVEFORMATEX;
+MMRESULT waveOutOpen(HWAVEOUT *h, UINT id, const WAVEFORMATEX *f,
+                     DWORD_PTR cb, DWORD_PTR inst, DWORD flags);
+MMRESULT waveOutPrepareHeader(HWAVEOUT h, WAVEHDR *w, UINT size);
+MMRESULT waveOutUnprepareHeader(HWAVEOUT h, WAVEHDR *w, UINT size);
+MMRESULT waveOutWrite(HWAVEOUT h, WAVEHDR *w, UINT size);
+MMRESULT waveOutReset(HWAVEOUT h);
+MMRESULT waveOutClose(HWAVEOUT h);
 #endif
