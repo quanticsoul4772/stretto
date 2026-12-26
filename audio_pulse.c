@@ -3,6 +3,7 @@
 #include "ui.h"
 #include "keys.h"
 #include "arena.h"
+#include "audio_midi.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -62,9 +63,11 @@ static void restore_terminal(void) {
 }
 
 /* The server or the device is gone. The terminal comes first: in raw mode
-   stderr may be non-blocking, and a full terminal would swallow this. */
-static void lost(pa_context *ctx) {
+   stderr may be non-blocking, and a full terminal would swallow this.
+   Called with the mainloop locked. */
+static void lost(pa_threaded_mainloop *ml, pa_context *ctx) {
     const char *why = pa_strerror(pa_context_errno(ctx));
+    pa_threaded_mainloop_unlock(ml);
     ui_term_restore_mode();
     fprintf(stderr, "stretto: no sound output (%s)\n%s",
             why, ui_get_resume_line());
@@ -175,12 +178,12 @@ void audio_play(void) {
             PA_STREAM_INTERPOLATE_TIMING | PA_STREAM_AUTO_TIMING_UPDATE |
             PA_STREAM_ADJUST_LATENCY,
             NULL, NULL) < 0) {
-        lost(ctx);
+        lost(ml, ctx);
     }
     for (;;) {
         pa_stream_state_t sst = pa_stream_get_state(stream);
         if (sst == PA_STREAM_READY) break;
-        if (sst == PA_STREAM_FAILED || sst == PA_STREAM_TERMINATED) lost(ctx);
+        if (sst == PA_STREAM_FAILED || sst == PA_STREAM_TERMINATED) lost(ml, ctx);
         pa_threaded_mainloop_wait(ml);
     }
     pa_time_event *timer = pa_context_rttime_new(
@@ -205,7 +208,7 @@ void audio_play(void) {
             pa_threaded_mainloop_wait(ml);
             room = pa_stream_writable_size(stream);
         }
-        if (room == (size_t)-1) lost(ctx);
+        if (room == (size_t)-1) lost(ml, ctx);
         /* Ctrl-Z, the computer slept, or the device was suspended: the
            longest queue would have run dry too, so that does not count.
            The report may come late. */
@@ -249,6 +252,9 @@ void audio_play(void) {
         }
 
         if (room == 0) {
+            /* Nothing is rendered, which would do this. If the events were
+               left waiting, a full queue would lose Note Offs. */
+            audio_midi_drain();
             /* No sound to draw with, but a key may have changed the status
                lines or closed the help. */
             if (pressed) draw(buf);
@@ -260,7 +266,7 @@ void audio_play(void) {
 
         pa_threaded_mainloop_lock(ml);
         if (pa_stream_write(stream, buf, buf_bytes, NULL, 0, PA_SEEK_RELATIVE) < 0) {
-            lost(ctx);
+            lost(ml, ctx);
         }
         pa_threaded_mainloop_unlock(ml);
 

@@ -62,10 +62,12 @@ def audio_service_stops():
     """waveOutWrite then fails for real. Only for a machine that nobody
     is listening to."""
     def service(verb):
-        subprocess.run(["powershell", "-NoProfile", "-Command",
-                        f"{verb}-Service audiosrv"
-                        + (" -Force" if verb == "Stop" else "")],
-                       check=True, timeout=60)
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                            f"{verb}-Service audiosrv -ErrorAction Stop"
+                            + (" -Force" if verb == "Stop" else "")],
+                           capture_output=True, timeout=60)
+        report(f"{verb.lower()} the audio service", r.returncode == 0,
+               repr(r.stderr))
     p = subprocess.Popen([EXE, "--no-ui", "--seed", "7"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.PIPE)

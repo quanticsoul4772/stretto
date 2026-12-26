@@ -3,6 +3,7 @@
 #include "ui.h"
 #include "keys.h"
 #include "arena.h"
+#include "audio_midi.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,7 +126,9 @@ void audio_play(void) {
     for (;;) {
         int works = 1;
         if (!(wave_hdrs[next].dwFlags & WHDR_DONE)) {
-            works = WaitForSingleObject(wave_event, KEY_WAIT_MS) != WAIT_TIMEOUT;
+            DWORD r = WaitForSingleObject(wave_event, KEY_WAIT_MS);
+            if (r == WAIT_FAILED) Sleep(KEY_WAIT_MS);   /* it did not wait */
+            works = r == WAIT_OBJECT_0;
         }
 
         /* Keys after the wait, right before rendering: one that came
@@ -140,8 +143,10 @@ void audio_play(void) {
             if (keys_dispatch(ch) == KEY_QUIT) leave(0, works);
         }
         if (!(wave_hdrs[next].dwFlags & WHDR_DONE)) {
-            /* Not finished yet. A key may have changed the status lines or
-               closed the help. */
+            /* Not finished yet. Nothing is rendered, which would take the
+               MIDI events: a full queue would lose Note Offs. A key may
+               have changed the status lines or closed the help. */
+            audio_midi_drain();
             if (pressed) draw(next);
             continue;
         }

@@ -9,6 +9,7 @@
 #include "../../ui.h"
 #include "../../keys.h"
 #include "../../arena.h"
+#include "../../audio_midi.h"
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -59,6 +60,7 @@
 #define ui_install_signal_handlers      fake_handlers
 #define ui_term_restore_mode            fake_restore
 #define ui_draw_portrait                fake_draw
+#define audio_midi_drain                fake_drain_midi
 #define ui_get_resume_line()            "RESUME\n"
 #define exit                            fake_exit
 #define fprintf(f, ...)                 say(__VA_ARGS__)
@@ -101,6 +103,8 @@ static void __attribute__((noreturn)) fake_exit(int code) { exited = code; longj
 static int stuck, gone, waits;
 static const char *keys = "";           /* the first after 30 waits, */
 static int next_key;                    /* each other one 10 later */
+static int passes, drains;
+static void fake_drain_midi(void) { drains++; }
 static pa_time_event_cb_t on_timer; static void *timer_data;
 static pa_usec_t timer_at;
 
@@ -193,6 +197,7 @@ static pa_time_event *fake_timer_new(const pa_context *c, pa_usec_t at, pa_time_
 static void fake_timer_restart(const pa_context *c, pa_time_event *e, pa_usec_t at) { (void)c; (void)e; timer_at = at; }
 static int fake_read_key(char *c) {
     note('k');
+    if (++passes > 100000) { exited = -4; longjmp(done, 1); }   /* spins */
     if (waits < next_key || !*keys) return 0;
     next_key = waits + 10;
     *c = *keys++;
@@ -216,6 +221,7 @@ static void play_ui(void (*script)(int)) {
     memset(log_, 0, sizeof log_);
     waits = exited = restored = said_raw = draws = 0;
     next_key = 30;
+    passes = drains = 0;
     said_n = 0;
     said[0] = 0;
     timer_at = 0;
@@ -328,6 +334,8 @@ TEST(pulse_a_key_draws_while_the_server_asks_for_nothing) {
     ASSERT_EQ(exited, 0);
     /* one for each chunk sent before it got stuck, and one more */
     ASSERT_EQ(draws, writes + 1);
+    /* MIDI too, or 256 events later Note Offs would be lost */
+    ASSERT_TRUE(drains >= 30);
 }
 
 TEST(pulse_server_gone_is_an_error) {
@@ -337,6 +345,7 @@ TEST(pulse_server_gone_is_an_error) {
     ASSERT_EQ(exited, 1);
     ASSERT_TRUE(restored);
     ASSERT_EQ(said_raw, 0);             /* nothing printed before that */
+    ASSERT_EQ(locked, 0);
     ASSERT_TRUE(strstr(said, "WHY") != NULL);
     ASSERT_TRUE(strstr(said, "RESUME\n") != NULL);
     /* seen in the wait: no chunk is rendered for nobody */

@@ -401,8 +401,8 @@ def ends_with(s, what, code, *printed):
     print(f"PASS: {what}")
 
 
-def suspend(on):
-    subprocess.run(["pactl", "suspend-sink", SINK, str(int(on))], check=True,
+def suspend(on, check=True):
+    subprocess.run(["pactl", "suspend-sink", SINK, str(int(on))], check=check,
                    timeout=5)
 
 
@@ -442,8 +442,8 @@ def device_suspended():
             time.sleep(1)
             os.write(s.term, b"q")
             ends_with(s, what, 0, f"resume with: --seed {SEED} --scale lydian")
-        finally:
-            suspend(False)
+        finally:                        # must not hide what went wrong
+            suspend(False, check=False)
 
 
 def server_hangs():

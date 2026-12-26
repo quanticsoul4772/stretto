@@ -10,6 +10,7 @@
 #include "../../ui.h"
 #include "../../keys.h"
 #include "../../arena.h"
+#include "../../audio_midi.h"
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -25,6 +26,7 @@
 #define keys_build_resume_line() ((void)0)
 #define ui_term_restore_mode fake_restore
 #define ui_draw_portrait                fake_draw
+#define audio_midi_drain                fake_drain_midi
 #define ui_get_resume_line()            "RESUME\n"
 #define exit                            fake_exit
 #define fprintf(f, ...)                 say(__VA_ARGS__)
@@ -64,9 +66,11 @@ static void __attribute__((noreturn)) fake_exit(int code) {
 
 /* What goes wrong: from write number fail_at on every write fails, or
    buffers never finish. */
-static int fail_at, stuck, waits;
+static int fail_at, stuck, waits, wait_fails, sleeps;
 static const char *keys = "";           /* the first after 30 waits, */
 static int next_key;                    /* each other one 10 later */
+static int passes, drains;
+static void fake_drain_midi(void) { drains++; }
 
 HANDLE CreateEvent(void *s, int m, int i, const char *n) { (void)s; (void)m; (void)i; (void)n; return &queued; }
 /* Waiting lets the oldest buffer finish playing. */
@@ -77,6 +81,7 @@ DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
     if (stuck || !queued) {             /* nothing will finish */
         if (ms == INFINITE) { exited = -2; longjmp(done, 1); }
         if (waits > 1000) { exited = -3; longjmp(done, 1); }
+        if (wait_fails) return WAIT_FAILED;
         return WAIT_TIMEOUT;
     }
     if (queued > 0) {
@@ -85,6 +90,7 @@ DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
     }
     return 0;
 }
+void Sleep(DWORD ms) { sleeps += ms >= 10; }
 MMRESULT waveOutOpen(HWAVEOUT *h, UINT id, const WAVEFORMATEX *f, DWORD_PTR cb, DWORD_PTR inst, DWORD fl) {
     (void)id; (void)f; (void)cb; (void)inst; (void)fl;
     *h = (HWAVEOUT)&queued;
@@ -112,6 +118,7 @@ HANDLE GetCurrentThread(void) { return &priority; }
 int SetThreadPriority(HANDLE t, int p) { *(int *)t = p; return 1; }
 static int fake_read_key(char *c) {
     note('k');
+    if (++passes > 100000) { exited = -4; longjmp(done, 1); }   /* spins */
     if (waits < next_key || !*keys) return 0;
     next_key = waits + 10;
     *c = *keys++;
@@ -133,6 +140,7 @@ static void play_ui(int n) {
     closes = restored_late = 0;
     waits = exited = restored = said_raw = draws = 0;
     next_key = 30;
+    passes = drains = 0;
     said_n = 0;
     said[0] = 0;
     if (!setjmp(done)) test_audio_play();
@@ -194,6 +202,17 @@ TEST(winmm_q_works_while_no_buffer_finishes) {
     ASSERT_EQ(closes, 0);
 }
 
+/* A wait that fails returns at once: that must not become a spin. */
+TEST(winmm_a_failed_wait_does_not_spin) {
+    stuck = wait_fails = 1;
+    sleeps = 0;
+    keys = "q";
+    play(0);
+    stuck = wait_fails = 0;
+    ASSERT_EQ(exited, 0);
+    ASSERT_EQ(sleeps, waits);
+}
+
 TEST(winmm_q_closes_a_device_that_works) {
     keys = "q";
     play(0);
@@ -213,6 +232,8 @@ TEST(winmm_a_key_draws_while_no_buffer_finishes) {
     stuck = 0;
     ASSERT_EQ(exited, 0);
     ASSERT_EQ(draws, 1);
+    /* MIDI too, or 256 events later Note Offs would be lost */
+    ASSERT_TRUE(drains >= 30);
 }
 
 int main(void) {
