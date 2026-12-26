@@ -58,6 +58,36 @@ def refused(name, args, message):
            r.stderr.decode(errors="replace").strip())
 
 
+def audio_service_stops():
+    """waveOutWrite then fails for real. Only for a machine that nobody
+    is listening to."""
+    def service(verb):
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                            f"{verb}-Service audiosrv -ErrorAction Stop"
+                            + (" -Force" if verb == "Stop" else "")],
+                           capture_output=True, timeout=60)
+        report(f"{verb.lower()} the audio service", r.returncode == 0,
+               repr(r.stderr))
+    p = subprocess.Popen([EXE, "--no-ui", "--seed", "7"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.PIPE)
+    try:
+        time.sleep(3)
+        report("plays before that", p.poll() is None)
+        service("Stop")
+        _, err = p.communicate(timeout=10)
+        report("ends with an error", p.returncode == 1, f"rc={p.returncode}")
+        report("says why", b"the sound device is gone" in err, repr(err))
+        report("prints the resume line",
+               b"resume with: --seed 7" in err, repr(err))
+    except subprocess.TimeoutExpired:
+        report("ends with an error", False, "still running after 10 s")
+    finally:
+        p.kill()
+        p.wait(10)
+        service("Start")
+
+
 def sha256(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
@@ -498,6 +528,12 @@ def main():
     report("status panel without SGR", ("scale" in buf) and len(sgr) == 0,
            f"sgr={len(sgr)}")
     report("q quits clean (exit 0)", code == 0, f"exitstatus={code}")
+
+    print("=== 11. the sound goes away while playing (CI only) ===")
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        print("  SKIP: stops the Windows audio service, for all programs")
+    else:
+        audio_service_stops()
 
     return FAIL
 

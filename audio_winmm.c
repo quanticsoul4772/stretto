@@ -3,6 +3,7 @@
 #include "ui.h"
 #include "keys.h"
 #include "arena.h"
+#include "audio_midi.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,23 +20,52 @@
    main thread waits on a single event handle for buffer completion - no
    callback function needed. */
 #define WAVE_BUFFERS 3
+/* A buffer finishes every 21 ms. If none does, the loop still looks at the
+   keys this often. */
+#define KEY_WAIT_MS 100
 static HWAVEOUT hwo;
 static WAVEHDR  wave_hdrs[WAVE_BUFFERS];
 static int16_t *wave_bufs[WAVE_BUFFERS];
 static HANDLE   wave_event;
 
 static void win_cleanup(void) {
-    for (int i = 0; i < WAVE_BUFFERS; i++) {
-        if (wave_hdrs[i].lpData) {
-            waveOutUnprepareHeader(hwo, &wave_hdrs[i], sizeof(WAVEHDR));
-        }
-    }
     if (hwo) {
+        for (int i = 0; i < WAVE_BUFFERS; i++) {
+            if (wave_hdrs[i].lpData)
+                waveOutUnprepareHeader(hwo, &wave_hdrs[i], sizeof(WAVEHDR));
+        }
         waveOutReset(hwo);
         waveOutClose(hwo);
         hwo = NULL;
     }
     ui_term_restore_mode();
+}
+
+/* Prints the resume line and ends. A device that is gone or stuck is not
+   closed: its driver might hang, and Windows cleans up anyway. */
+static void leave(int code, int works) {
+    if (!works) hwo = NULL;
+    ui_term_restore_mode();
+    fputs(ui_get_resume_line(), stderr);
+    exit(code);
+}
+
+/* A failed write leaves the buffer marked as finished, or, the first time,
+   as never started: the loop would spin or wait forever. */
+static void submit(int i) {
+    MMRESULT mr = waveOutWrite(hwo, &wave_hdrs[i], sizeof(WAVEHDR));
+    if (mr == MMSYSERR_NOERROR) return;
+    ui_term_restore_mode();
+    fprintf(stderr, "stretto: the sound device is gone (waveOut error %u)\n",
+            (unsigned)mr);
+    leave(1, 0);
+}
+
+static void draw(int i) {
+    if (!ui_get_no_ui() && !ui_help_visible()) {
+        ui_draw_portrait(wave_bufs[i], BUFFER_FRAMES,
+                         (wave_hdrs[i].dwFlags & WHDR_DONE) != 0);
+    }
 }
 
 void audio_play(void) {
@@ -85,7 +115,7 @@ void audio_play(void) {
     for (int i = 0; i < WAVE_BUFFERS; i++) {
         if (i == 0) render_first(wave_bufs[i], BUFFER_FRAMES);
         else        render_chunk(wave_bufs[i], BUFFER_FRAMES);
-        waveOutWrite(hwo, &wave_hdrs[i], sizeof(WAVEHDR));
+        submit(i);
     }
 
     /* With every processor busy this thread otherwise waits its turn too
@@ -94,31 +124,36 @@ void audio_play(void) {
 
     int next = 0;
     for (;;) {
-        while (!(wave_hdrs[next].dwFlags & WHDR_DONE)) {
-            WaitForSingleObject(wave_event, INFINITE);
+        int works = 1;
+        if (!(wave_hdrs[next].dwFlags & WHDR_DONE)) {
+            DWORD r = WaitForSingleObject(wave_event, KEY_WAIT_MS);
+            if (r == WAIT_FAILED) Sleep(KEY_WAIT_MS);   /* it did not wait */
+            works = r == WAIT_OBJECT_0;
         }
 
         /* Keys after the wait, right before rendering: one that came
            meanwhile is then in this chunk, not in the one after it. */
         char ch;
+        int pressed = 0;
         while (ui_term_read_key(&ch)) {
-            if (keys_dispatch(ch) == KEY_QUIT) {
-                win_cleanup();
-                /* Last-built snapshot = state at the user's last
-                   action; covers interactive Ctrl-C too (arrives as
-                   keystroke 0x03 through this path). */
-                fputs(ui_get_resume_line(), stderr);
-                exit(0);
-            }
+            pressed = 1;
+            /* Last-built snapshot = state at the user's last action;
+               covers interactive Ctrl-C too (arrives as keystroke 0x03
+               through this path). */
+            if (keys_dispatch(ch) == KEY_QUIT) leave(0, works);
+        }
+        if (!(wave_hdrs[next].dwFlags & WHDR_DONE)) {
+            /* Not finished yet. Nothing is rendered, which would take the
+               MIDI events: a full queue would lose Note Offs. A key may
+               have changed the status lines or closed the help. */
+            audio_midi_drain();
+            if (pressed) draw(next);
+            continue;
         }
 
         render_chunk(wave_bufs[next], BUFFER_FRAMES);
-        waveOutWrite(hwo, &wave_hdrs[next], sizeof(WAVEHDR));
+        submit(next);
         next = (next + 1) % WAVE_BUFFERS;
-
-        if (!ui_get_no_ui() && !ui_help_visible()) {
-            ui_draw_portrait(wave_bufs[next], BUFFER_FRAMES,
-                             (wave_hdrs[next].dwFlags & WHDR_DONE) != 0);
-        }
+        draw(next);
     }
 }

@@ -62,6 +62,7 @@ Covers, each with observable pass/fail and a deadline:
 | 7 | NO_COLOR (needs pywinpty) | ConPTY with NO_COLOR=1: status panel renders with zero SGR sequences; `q` exits 0 |
 | 8, 9 | `q` and Ctrl+Break overlap | in a console without a window, both orders: the process waits for the running restore, ends, and the console modes and code page are back |
 | 10 | Console closed | pseudo-console closed while playing, alone and overlapping a quit in both orders: the process ends by itself |
+| 11 | The sound goes away (CI only) | the Windows audio service is stopped while `--no-ui` plays: exit 1, with the reason and the resume line. Skipped elsewhere, because it silences every program |
 
 Sections 8 and 9 force the overlap in the shipped exe by pausing its
 main and console threads from outside. The break goes only to the
@@ -69,7 +70,7 @@ process group of the exe they started.
 
 ## 2b. CI variant (079)
 
-`.github/workflows/windows-smoke.yml` runs ALL ten sections weekly
+`.github/workflows/windows-smoke.yml` runs ALL eleven sections weekly
 (Mon 05:17 UTC), on manual dispatch, and on pushes to main touching the
 Windows/UI surface. Two jobs:
 

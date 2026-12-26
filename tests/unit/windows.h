@@ -13,6 +13,10 @@ typedef char        *LPSTR;
 typedef void        *HANDLE;
 #define FALSE    0
 #define INFINITE 0xFFFFFFFFu
+#define WAIT_OBJECT_0 0u
+#define WAIT_TIMEOUT 258u
+#define WAIT_FAILED  0xFFFFFFFFu
+void   Sleep(DWORD ms);
 HANDLE CreateEvent(void *security, int manual, int set, const char *name);
 DWORD  WaitForSingleObject(HANDLE h, DWORD ms);
 #define THREAD_PRIORITY_HIGHEST 2

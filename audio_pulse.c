@@ -3,6 +3,7 @@
 #include "ui.h"
 #include "keys.h"
 #include "arena.h"
+#include "audio_midi.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -16,6 +17,10 @@
 #define QUEUE_MAX_FRAMES 24576u     /* 512 ms */
 #define QUEUE_MAX_US    512000u
 #define FRAME_BYTES          4u
+/* A server asks for more several times in this time. If it does not (the
+   sound device is suspended, the server hangs) the loop still looks at
+   the keys this often. */
+#define KEY_WAIT_US     100000u
 
 /* Threaded-mainloop callbacks: each just signals the mainloop so
    the main thread can re-check stream/context state. */
@@ -29,6 +34,12 @@ static void pa_stream_state_cb(pa_stream *s, void *userdata) {
 }
 static void pa_stream_write_cb(pa_stream *s, size_t length, void *userdata) {
     (void)s; (void)length;
+    pa_threaded_mainloop_signal((pa_threaded_mainloop *)userdata, 0);
+}
+
+static void pa_timer_cb(pa_mainloop_api *a, pa_time_event *e,
+                        const struct timeval *tv, void *userdata) {
+    (void)a; (void)e; (void)tv;
     pa_threaded_mainloop_signal((pa_threaded_mainloop *)userdata, 0);
 }
 
@@ -49,6 +60,23 @@ static uint64_t clock_us(void) {
 
 static void restore_terminal(void) {
     ui_term_restore_mode();
+}
+
+/* The server or the device is gone. The terminal comes first: in raw mode
+   stderr may be non-blocking, and a full terminal would swallow this.
+   Called with the mainloop locked. */
+static void lost(pa_threaded_mainloop *ml, pa_context *ctx) {
+    const char *why = pa_strerror(pa_context_errno(ctx));
+    pa_threaded_mainloop_unlock(ml);
+    ui_term_restore_mode();
+    fprintf(stderr, "stretto: no sound output (%s)\n%s",
+            why, ui_get_resume_line());
+    exit(1);
+}
+
+static void draw(int16_t *buf) {
+    if (!ui_get_no_ui() && !ui_help_visible())
+        ui_draw_portrait(buf, BUFFER_FRAMES, 0);
 }
 
 void audio_play(void) {
@@ -150,20 +178,16 @@ void audio_play(void) {
             PA_STREAM_INTERPOLATE_TIMING | PA_STREAM_AUTO_TIMING_UPDATE |
             PA_STREAM_ADJUST_LATENCY,
             NULL, NULL) < 0) {
-        fprintf(stderr, "pa: connect_playback %s\n",
-                pa_strerror(pa_context_errno(ctx)));
-        exit(1);
+        lost(ml, ctx);
     }
     for (;;) {
         pa_stream_state_t sst = pa_stream_get_state(stream);
         if (sst == PA_STREAM_READY) break;
-        if (sst == PA_STREAM_FAILED || sst == PA_STREAM_TERMINATED) {
-            fprintf(stderr, "pa: stream %s\n",
-                    pa_strerror(pa_context_errno(ctx)));
-            exit(1);
-        }
+        if (sst == PA_STREAM_FAILED || sst == PA_STREAM_TERMINATED) lost(ml, ctx);
         pa_threaded_mainloop_wait(ml);
     }
+    pa_time_event *timer = pa_context_rttime_new(
+        ctx, pa_rtclock_now() + KEY_WAIT_US, pa_timer_cb, ml);
     pa_threaded_mainloop_unlock(ml);
 
     int16_t *buf = arena_alloc(BUFFER_FRAMES * 2 * sizeof(int16_t));
@@ -178,15 +202,20 @@ void audio_play(void) {
            than it asked for. Waiting until a whole one fits would leave
            up to a chunk of the short queue unused. */
         pa_threaded_mainloop_lock(ml);
-        while (pa_stream_writable_size(stream) == 0) {
+        size_t room = pa_stream_writable_size(stream);
+        if (room == 0) {
+            pa_context_rttime_restart(ctx, timer, pa_rtclock_now() + KEY_WAIT_US);
             pa_threaded_mainloop_wait(ml);
+            room = pa_stream_writable_size(stream);
         }
-        /* Ctrl-Z, or the computer slept: the longest queue would have run
-           dry too, so that does not count. The report may come late. */
+        if (room == (size_t)-1) lost(ml, ctx);
+        /* Ctrl-Z, the computer slept, or the device was suspended: the
+           longest queue would have run dry too, so that does not count.
+           The report may come late. */
         uint64_t now = clock_us();
         if (now - last > QUEUE_MAX_US) stopped = now;
-        last = now;
-        if (ran_dry) {
+        if (room) last = now;
+        if (room && ran_dry) {
             ran_dry = 0;
             if (now - stopped > QUEUE_MAX_US &&
                 ba.tlength < QUEUE_MAX_FRAMES * FRAME_BYTES) {
@@ -198,7 +227,9 @@ void audio_play(void) {
         pa_threaded_mainloop_unlock(ml);
 
         char ch;
+        int pressed = 0;
         while (ui_term_read_key(&ch)) {
+            pressed = 1;
             if (keys_dispatch(ch) == KEY_QUIT) {
                 pa_threaded_mainloop_lock(ml);
                 pa_operation *op = pa_stream_drain(stream, NULL, NULL);
@@ -220,20 +251,25 @@ void audio_play(void) {
             }
         }
 
+        if (room == 0) {
+            /* Nothing is rendered, which would do this. If the events were
+               left waiting, a full queue would lose Note Offs. */
+            audio_midi_drain();
+            /* No sound to draw with, but a key may have changed the status
+               lines or closed the help. */
+            if (pressed) draw(buf);
+            continue;
+        }
+
         render(buf, BUFFER_FRAMES);
         render = render_chunk;
 
         pa_threaded_mainloop_lock(ml);
         if (pa_stream_write(stream, buf, buf_bytes, NULL, 0, PA_SEEK_RELATIVE) < 0) {
-            pa_threaded_mainloop_unlock(ml);
-            fprintf(stderr, "pa: write %s\n",
-                    pa_strerror(pa_context_errno(ctx)));
-            exit(1);
+            lost(ml, ctx);
         }
         pa_threaded_mainloop_unlock(ml);
 
-        if (!ui_get_no_ui() && !ui_help_visible()) {
-            ui_draw_portrait(buf, BUFFER_FRAMES, 0);
-        }
+        draw(buf);
     }
 }

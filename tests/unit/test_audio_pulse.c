@@ -4,7 +4,15 @@
  * pa_stream_write. The real server is covered by the live smoke test. */
 #include "test.h"
 #include <pulse/pulseaudio.h>
+#include "../../audio.h"
+#include "../../mixer.h"
+#include "../../ui.h"
+#include "../../keys.h"
+#include "../../arena.h"
+#include "../../audio_midi.h"
 #include <setjmp.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 
@@ -37,14 +45,26 @@
 #define pa_stream_unref                 fake_stream_unref
 #define pa_operation_unref              fake_op_unref
 #define clock_gettime                   fake_clock
-#define pa_strerror(e)                  ((void)(e), "")
+#define pa_strerror(e)                  ((void)(e), "WHY")
+#define pa_context_rttime_new           fake_timer_new
+#define pa_context_rttime_restart       fake_timer_restart
+#define pa_rtclock_now()                now_us
 #define ui_term_read_key                fake_read_key
 #define keys_dispatch                   fake_dispatch
 #define render_chunk                    fake_render
 #define render_first                    fake_render_first
 #define audio_play                      test_audio_play
 #define atexit(f)                       ((void)(f))
+#define ui_term_raw_mode()              ((void)0)
+#define keys_build_resume_line()        ((void)0)
 #define ui_install_signal_handlers      fake_handlers
+#define ui_term_restore_mode            fake_restore
+#define ui_draw_portrait                fake_draw
+#define audio_midi_drain                fake_drain_midi
+#define ui_get_resume_line()            "RESUME\n"
+#define exit                            fake_exit
+#define fprintf(f, ...)                 say(__VA_ARGS__)
+#define fputs(s, f)                     say("%s", s)
 
 #define CHUNK (1024 * 4)
 static int ml, ctx, st, op;             /* the handles are their addresses */
@@ -61,6 +81,33 @@ static char log_[64]; static int log_n; /* w wait, k keys, r render, s send */
 static void (*each_write)(int n);       /* the test's script */
 
 static void note(char c) { if (log_n < 63) log_[log_n++] = c; }
+/* How it ended: the exit code, what was printed, and whether the
+   terminal had been restored by then. */
+static int exited, restored, said_raw, draws;
+static char said[400]; static size_t said_n;
+static void say(const char *f, ...) {
+    va_list a;
+    va_start(a, f);
+    int n = vsnprintf(said + said_n, sizeof said - said_n, f, a);
+    va_end(a);
+    if (n > 0) said_n += (size_t)n;
+    if (said_n >= sizeof said) said_n = sizeof said - 1;
+    said_raw += !restored;
+}
+static void fake_restore(void) { restored = 1; }
+static void fake_draw(int16_t *b, uint32_t n, int late) { (void)b; (void)n; (void)late; draws++; }
+static void __attribute__((noreturn)) fake_exit(int code) { exited = code; longjmp(done, 1); }
+
+/* What goes wrong, from the first wait on: the server asks for nothing
+   any more, or it is gone. */
+static int stuck, gone, waits;
+static const char *keys = "";           /* the first after 30 waits, */
+static int next_key;                    /* each other one 10 later */
+static int passes, drains;
+static void fake_drain_midi(void) { drains++; }
+static pa_time_event_cb_t on_timer; static void *timer_data;
+static pa_usec_t timer_at;
+
 static void need_lock(void) { unlocked_calls += !locked; }
 
 static pa_threaded_mainloop *fake_ml_new(void) { return (void *)&ml; }
@@ -90,6 +137,7 @@ static pa_stream_state_t fake_stream_state(const pa_stream *s) { (void)s; return
 static size_t fake_writable(const pa_stream *s) {
     (void)s;
     need_lock();
+    if (gone && waits) return (size_t)-1;
     return queued < attr.tlength ? attr.tlength - queued : 0;
 }
 /* Waiting lets the server play 10 ms, or what there is. */
@@ -97,6 +145,18 @@ static void fake_wait(pa_threaded_mainloop *m) {
     (void)m;
     need_lock();
     note('w');
+    waits++;
+    if (stuck && !timer_at) {           /* nothing would ever wake it */
+        exited = -2;
+        longjmp(done, 1);
+    }
+    if (stuck) {
+        now_us = timer_at;
+        timer_at = 0;
+        on_timer(NULL, (pa_time_event *)&op, NULL, timer_data);
+        if (waits > 1000) { exited = -3; longjmp(done, 1); }
+        return;
+    }
     now_us += 10000;
     queued -= queued < 1920 ? queued : 1920;
 }
@@ -104,6 +164,7 @@ static int fake_write(pa_stream *s, const void *b, size_t n, pa_free_cb_t f, int
     (void)s; (void)b; (void)f; (void)o; (void)m;
     need_lock();
     note('s');
+    if (gone && waits) return -1;
     queued += (uint32_t)n;
     writes++;
     each_write(writes);
@@ -126,23 +187,50 @@ static int fake_clock(clockid_t id, struct timespec *t) {
     t->tv_nsec = (long)(now_us % 1000000) * 1000;
     return 0;
 }
-static int fake_read_key(char *c) { (void)c; note('k'); return 0; }
+static pa_time_event *fake_timer_new(const pa_context *c, pa_usec_t at, pa_time_event_cb_t cb, void *u) {
+    (void)c;
+    on_timer = cb;
+    timer_data = u;
+    timer_at = at;
+    return (void *)&op;
+}
+static void fake_timer_restart(const pa_context *c, pa_time_event *e, pa_usec_t at) { (void)c; (void)e; timer_at = at; }
+static int fake_read_key(char *c) {
+    note('k');
+    if (++passes > 100000) { exited = -4; longjmp(done, 1); }   /* spins */
+    if (waits < next_key || !*keys) return 0;
+    next_key = waits + 10;
+    *c = *keys++;
+    return 1;
+}
 static void fake_handlers(void) { }
-static int fake_dispatch(char c) { (void)c; return 0; }
+static int fake_dispatch(char c) { return c == 'q' ? KEY_QUIT : KEY_CONSUMED; }
 static void fake_render(int16_t *b, uint32_t n) { (void)b; (void)n; note('r'); }
 static void fake_render_first(int16_t *b, uint32_t n) { (void)b; (void)n; firsts++; note('r'); }
 
 #include "../../audio_pulse.c"
+#undef exit
+#undef fprintf
+#undef fputs
 
-static void play(void (*script)(int)) {
-    ui_set_no_ui(1);
+static void play_ui(void (*script)(int)) {
     each_write = script;
     now_us = 1000000000;
     queued = 0;
     attr_sets = writes = firsts = log_n = locked = unlocked_calls = 0;
     memset(log_, 0, sizeof log_);
+    waits = exited = restored = said_raw = draws = 0;
+    next_key = 30;
+    passes = drains = 0;
+    said_n = 0;
+    said[0] = 0;
+    timer_at = 0;
     ran_dry = 0;                        /* audio_pulse.c's own */
     if (!setjmp(done)) test_audio_play();
+}
+static void play(void (*script)(int)) {
+    ui_set_no_ui(1);
+    play_ui(script);
 }
 static void starve(void) {
     queued = 0;
@@ -218,6 +306,50 @@ TEST(pulse_a_long_stop_does_not_lengthen_it) {
     play(stopped);
     ASSERT_EQ(attr_sets, 0);
     ASSERT_EQ(wrong_clock, 0);
+}
+
+static void never(int n) { if (n == 5000) { exited = -1; longjmp(done, 1); } }
+
+/* A suspended sound device: the server asks for nothing. */
+TEST(pulse_q_works_while_the_server_asks_for_nothing) {
+    stuck = 1;
+    keys = "q";
+    exited = -1;
+    play(never);
+    stuck = 0;
+    ASSERT_EQ(exited, 0);
+    ASSERT_TRUE(restored);
+    ASSERT_TRUE(strcmp(said, "RESUME\n") == 0);
+    ASSERT_EQ(unlocked_calls, 0);
+}
+
+/* Other keys too, and what they change must be seen: without sound
+   nothing else draws. */
+TEST(pulse_a_key_draws_while_the_server_asks_for_nothing) {
+    stuck = 1;
+    keys = "sq";
+    ui_set_no_ui(0);
+    play_ui(never);
+    stuck = 0;
+    ASSERT_EQ(exited, 0);
+    /* one for each chunk sent before it got stuck, and one more */
+    ASSERT_EQ(draws, writes + 1);
+    /* MIDI too, or 256 events later Note Offs would be lost */
+    ASSERT_TRUE(drains >= 30);
+}
+
+TEST(pulse_server_gone_is_an_error) {
+    gone = 1;
+    play(never);
+    gone = 0;
+    ASSERT_EQ(exited, 1);
+    ASSERT_TRUE(restored);
+    ASSERT_EQ(said_raw, 0);             /* nothing printed before that */
+    ASSERT_EQ(locked, 0);
+    ASSERT_TRUE(strstr(said, "WHY") != NULL);
+    ASSERT_TRUE(strstr(said, "RESUME\n") != NULL);
+    /* seen in the wait: no chunk is rendered for nobody */
+    ASSERT_TRUE(strchr(log_, 'w') && !strchr(strchr(log_, 'w'), 'r'));
 }
 
 int main(void) {

@@ -3,7 +3,8 @@
 
     midi_live.py sound    how soon the first sound comes, how the queue
                           grows, and how soon a key is heard (specs/001
-                          SC-001, SC-007)
+                          SC-001, SC-007); keys while the device is
+                          suspended or the server hangs; the server gone
     midi_live.py midi     a Note On is heard, and how soon; unplugging
                           (specs/003 FR-052, FR-034, SC-001)
 
@@ -24,6 +25,7 @@ import os
 import pty
 import re
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -95,7 +97,8 @@ class Session:
     """The synth playing into the null sink, and a recording of it. Both
     are stopped on every path, and die on their own at the deadline."""
 
-    def __init__(self, args, deadline=40, ui=False, seed=SEED, settle=1):
+    def __init__(self, args, deadline=40, ui=False, seed=SEED, settle=1,
+                 env=None):
         self.data = bytearray()
         self.heard_at = None        # when the first sound arrived
         self.rec = subprocess.Popen(
@@ -109,24 +112,27 @@ class Session:
         cmd = ["timeout", "--foreground", "-k", "2", str(deadline),
                "./synth", "--seed", seed] + args
         self.term = None
+        self.shown = bytearray()    # what the terminal got
+        env = dict(os.environ, LC_ALL="C.UTF-8", **(env or {}))
         if ui:                      # on a terminal, with the display
             self.term, slave = pty.openpty()
             fcntl.ioctl(slave, termios.TIOCSWINSZ,
                         struct.pack("HHHH", 60, 240, 0, 0))
             self.synth = subprocess.Popen(
                 cmd, stdin=slave, stdout=slave, stderr=subprocess.PIPE,
-                start_new_session=True, env=dict(os.environ, LC_ALL="C.UTF-8"))
+                start_new_session=True, env=env)
             os.close(slave)
             threading.Thread(target=self._drain, daemon=True).start()
         else:
             self.synth = subprocess.Popen(
                 cmd + ["--no-ui"], stdin=subprocess.DEVNULL,
-                stderr=subprocess.PIPE)
+                stderr=subprocess.PIPE, env=env)
 
     def _drain(self):
         try:
-            while os.read(self.term, 65536):
-                pass
+            while b := os.read(self.term, 65536):
+                self.shown += b
+                del self.shown[:-200000]
         except OSError:             # the synth is gone
             pass
 
@@ -319,6 +325,170 @@ def queue_grows(_ref):
     print(f"PASS: the queue grows when it runs dry, up to a limit: {what}")
 
 
+class Relay:
+    """Stands between the synth and the sound server, so that the server
+    can hang or die for the synth alone."""
+
+    def __init__(self):
+        info = subprocess.run(["pactl", "info"], timeout=5, text=True,
+                              capture_output=True,
+                              env=dict(os.environ, LC_ALL="C")).stdout
+        self.real = re.search(r"Server String: .*?(/\S+)", info).group(1)
+        self.dir = tempfile.TemporaryDirectory()
+        path = os.path.join(self.dir.name, "pulse")
+        conf = os.path.join(self.dir.name, "client.conf")
+        with open(conf, "w") as f:      # shared memory cannot pass through
+            f.write("enable-shm = no\nenable-memfd = no\n")
+        self.env = {"PULSE_SERVER": "unix:" + path, "PULSE_CLIENTCONFIG": conf}
+        self.passes = threading.Event()
+        self.passes.set()
+        self.ends = [socket.socket(socket.AF_UNIX)]
+        self.ends[0].bind(path)
+        self.ends[0].listen()
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        try:
+            while True:
+                a = self.ends[0].accept()[0]
+                b = socket.socket(socket.AF_UNIX)
+                b.connect(self.real)
+                self.ends += [a, b]
+                for pair in ((a, b), (b, a)):
+                    threading.Thread(target=self._pump, args=pair,
+                                     daemon=True).start()
+        except OSError:                 # cut
+            pass
+
+    def _pump(self, src, dst):
+        try:
+            while data := src.recv(65536):
+                self.passes.wait()
+                dst.sendall(data)
+        except OSError:
+            pass
+        self.cut()
+
+    def hang(self):
+        self.passes.clear()
+
+    def cut(self):
+        for s in list(self.ends):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            s.close()
+
+
+def ends_with(s, what, code, *printed):
+    """The synth ends by itself, with this code and these texts on stderr,
+    and gives the terminal back as it was."""
+    try:
+        got = s.synth.wait(5)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"FAIL: {what}: the synth does not end")
+    err = s.synth.stderr.read().decode()
+    if got != code:
+        raise SystemExit(f"FAIL: {what}: exit {got}, not {code}: {err}")
+    for text in printed:
+        if text not in err:
+            raise SystemExit(f"FAIL: {what}: no {text!r} on stderr: {err!r}")
+    if s.term is not None:
+        want = termios.ECHO | termios.ICANON
+        if termios.tcgetattr(s.term)[3] & want != want:
+            raise SystemExit(f"FAIL: {what}: the terminal was not restored")
+    print(f"PASS: {what}")
+
+
+def suspend(on, check=True):
+    subprocess.run(["pactl", "suspend-sink", SINK, str(int(on))], check=check,
+                   timeout=5)
+
+
+def sink_suspended():
+    out = subprocess.run(["pactl", "list", "short", "sinks"], timeout=5,
+                         capture_output=True, text=True).stdout
+    return any(f"\t{SINK}\t" in line and "SUSPENDED" in line
+               for line in out.splitlines())
+
+
+def press(s, key, shows, what):
+    """This key must change what is on the terminal within a second."""
+    s.shown.clear()
+    os.write(s.term, key)
+    end = time.monotonic() + 1
+    while shows not in bytes(s.shown):
+        if time.monotonic() > end:
+            raise SystemExit(f"FAIL: {what}: {key!r} shows no {shows!r}")
+        time.sleep(0.02)
+
+
+def device_suspended():
+    """specs/001 FR-041, specs/004 FR-110: keys work without sound."""
+    what = "keys while the sound device is suspended"
+    with Session([], ui=True) as s:
+        try:
+            time.sleep(3)
+            suspend(True)
+            time.sleep(1)
+            at = s.now()
+            press(s, b"s", b"lydian", what)
+            press(s, b"?", b"(any key dismisses)", what)
+            press(s, b"?", b"lydian", what)     # the help is gone again
+            if s.now() != at:
+                raise SystemExit(f"FAIL: {what}: the device was not suspended")
+            suspend(False)
+            time.sleep(1.5)
+            if s.now() - at < RATE:
+                raise SystemExit(f"FAIL: {what}: no sound after it came back")
+            queue = queued_ms()
+            if queue > 130:
+                raise SystemExit(f"FAIL: {what}: the queue is {queue:.0f} ms now")
+            suspend(True)
+            time.sleep(1)
+            os.write(s.term, b"q")
+            ends_with(s, what, 0, f"resume with: --seed {SEED} --scale lydian")
+        finally:                        # must not hide what went wrong
+            suspend(False, check=False)
+    if s.synth.poll() is None or sink_suspended():
+        raise SystemExit(f"FAIL: {what}: the sink is still suspended")
+
+
+def server_hangs():
+    relay = Relay()
+    try:
+        with Session([], ui=True, env=relay.env) as s:
+            time.sleep(3)
+            relay.hang()
+            time.sleep(1)
+            what = "keys while the sound server hangs"
+            press(s, b"s", b"lydian", what)
+            os.write(s.term, b"q")
+            ends_with(s, what, 0, f"resume with: --seed {SEED} --scale lydian")
+    finally:
+        relay.passes.set()
+        relay.cut()
+
+
+def server_dies():
+    for ui in (True, False):
+        relay = Relay()
+        try:
+            with Session([], ui=ui, env=relay.env) as s:
+                time.sleep(3)
+                if s.synth.poll() is not None:
+                    raise SystemExit("FAIL: the synth ended on its own: "
+                                     + s.synth.stderr.read().decode())
+                relay.cut()
+                ends_with(s, "the sound server is gone, "
+                          + ("with display" if ui else "--no-ui"), 1,
+                          "stretto: no sound output",
+                          f"resume with: --seed {SEED}\n")
+        finally:
+            relay.cut()
+
+
 def note_through_loopback(ref):
     keys = Keys("Smoke Sender", 0)
     def run(left):
@@ -409,6 +579,9 @@ if __name__ == "__main__" and sys.argv[1:] == ["sound"]:
     first_sound(None)
     queue_grows(None)
     key_is_heard(wav(30))
+    device_suspended()
+    server_hangs()
+    server_dies()
 elif __name__ == "__main__":
     reference = wav(30)
     note_through_loopback(reference)
