@@ -222,3 +222,5 @@ The following are explicitly outside the baseline. Future specs may add any of t
     had to grow (median 66 ms). On Windows, 30 minutes in Windows Terminal
     on a GitHub runner had no gap; there the sound was not compared with a
     render.
+  - Listened to on 2026-12-26: the project's owner played the Windows version
+    with three buffers (1.5.0-108-gcebd858) and heard no crackles or gaps.
