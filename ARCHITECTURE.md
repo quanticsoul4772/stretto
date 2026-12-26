@@ -674,6 +674,7 @@ Measured 2026-12-25 with `waveOutGetPosition`, on the development computer unles
 - On that runner two buffers had 117 gaps in one run of 5 s and none in the others.
 - There a recording from a virtual sound cable heard the first sound 0 to 24 ms later than `waveOutGetPosition` says, the recorder's own delay included.
 - With every processor of the development computer busy, 30 s each: without the higher priority three buffers had 0 to 4 gaps in each of eight runs, and four buffers 1 and 3 in two; with it, none in eight runs of three.
+- Listened to as well: on 2026-12-26 the project's owner played the version with three buffers (1.5.0-108-gcebd858) on Windows and heard no crackles or gaps.
 
 ## Terminal UI
 

@@ -126,7 +126,7 @@ Listener adjusts the compressor's threshold in real time via keyboard and hears 
 - **SC-005**: Windows packed binary stays ≤ 48 KB. **VALIDATED** — stayed at 32 768 B.
 - **SC-006**: 5 new tests in `tests/unit/test_effects.c`; total 109 unit tests pass. **VALIDATED** in PR #81.
 - **SC-007**: `effects.c` line coverage ≥ 95%. **VALIDATED** — 100% of 151 lines.
-- **SC-008**: Subjective listening test shows TENSION-section kicks no longer "duck" the bed audibly by more than ~3 dB. **PENDING**: waits for someone to listen; no measurement stands in for it.
+- **SC-008**: Subjective listening test shows TENSION-section kicks no longer "duck" the bed audibly by more than ~3 dB. **PASSED** by listening on 2026-12-26: the project's owner played `stretto.exe` 1.5.0-108-gcebd858 on Windows, and the kick in the TENSION section does not noticeably push the rest of the music down. Judged by ear; the dB figure was not measured.
 
 ## Assumptions
 
