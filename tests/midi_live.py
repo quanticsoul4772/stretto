@@ -406,6 +406,13 @@ def suspend(on, check=True):
                    timeout=5)
 
 
+def sink_suspended():
+    out = subprocess.run(["pactl", "list", "short", "sinks"], timeout=5,
+                         capture_output=True, text=True).stdout
+    return any(f"\t{SINK}\t" in line and "SUSPENDED" in line
+               for line in out.splitlines())
+
+
 def press(s, key, shows, what):
     """This key must change what is on the terminal within a second."""
     s.shown.clear()
@@ -444,6 +451,8 @@ def device_suspended():
             ends_with(s, what, 0, f"resume with: --seed {SEED} --scale lydian")
         finally:                        # must not hide what went wrong
             suspend(False, check=False)
+    if s.synth.poll() is None or sink_suspended():
+        raise SystemExit(f"FAIL: {what}: the sink is still suspended")
 
 
 def server_hangs():

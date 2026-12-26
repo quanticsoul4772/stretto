@@ -13,7 +13,7 @@
 
 (Exact packed sizes vary per commit; the authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads, and the three budgets are gated on every push by `tools/size-budget-gate.sh`.)
 
-With the shorter sound queues (PR #225), CI measured on 2026-12-25: stripped 53 840 B (3 504 B under its cap), packed 32 936 B, `stretto.exe` 386 048 B, `stretto.packed.exe` 46 592 B, page headroom 2 884 B.
+With the handling of a lost sound device (PR #226), CI measured on 2026-12-25: stripped 54 424 B (2 920 B under its cap), packed 33 124 B, `stretto.exe` 386 560 B, `stretto.packed.exe` 46 592 B, page headroom 2 324 B.
 
 ## Spec-kit pipeline
 
@@ -634,7 +634,7 @@ Uses the full PulseAudio API (`pa_threaded_mainloop` + `pa_context` + `pa_stream
 
 **When no sound is asked for** (the device is suspended, the server hangs), a PulseAudio timer wakes the loop after 100 ms. It then reads the keys, takes the MIDI events, and draws once if there were keys; it renders nothing. The timer is set again before each wait, so while sound is played it does not run out at the starting queue. It is a timer and not a watch on stdin, because a closed terminal counts as readable forever.
 
-**When the server or the stream is gone**, `pa_stream_writable_size` returns `(size_t)-1` or a write fails. `lost()` then restores the terminal, prints `stretto: no sound output (reason)` and the resume line, and exits 1.
+**When the server or the stream is gone**, `pa_stream_writable_size` returns `(size_t)-1` or a write fails. `lost()` then restores the terminal, prints `stretto: no sound output (reason)` and the resume line, and exits 1. Both cases were also checked by hand with PulseAudio and PipeWire servers that were really stopped and killed (2026-12-25).
 
 Measured 2026-12-25 with the version described here, from a key or note to the sound as PulseAudio reports it, display on a 240x60 terminal, 15 to 20 s each. "Late" is how long the loop can be held up without a gap. No run in this table had an underrun, also not with a busy process per processor (WSLg) or two (the others).
 
@@ -657,7 +657,7 @@ WSL2 + WSLg note: WSLg's RDP-based audio pipe is unreliable for sustained playba
 
 ### Windows: Win32 `waveOut`
 
-Three cycling buffers of 1024 frames each (64 ms). Opens via `waveOutOpen` with `CALLBACK_EVENT` so the main thread can wait on a single `HANDLE` for buffer completion — no callback function needed. After each `WHDR_DONE`, the loop reads the keys, fills the freed buffer with `render_chunk` and resubmits it via `waveOutWrite`. Its thread runs at `THREAD_PRIORITY_HIGHEST`. If no buffer finishes within 100 ms, it does the same. If a write fails, `submit()` restores the console, prints `stretto: the sound device is gone (waveOut error N)` and the resume line, and exits 1: a failed buffer keeps `WHDR_DONE`, so the loop would spin. A device that failed or is stuck is not closed on the way out, because its driver might hang. Links against `winmm.lib` only. Native validation: [`scripts/windows-smoke.md`](./scripts/windows-smoke.md) + `scripts/windows_smoke.py` (first systematic run 2026-07-11: waveOut playback, real-console ConPTY UI, keystrokes, resume line, NO_COLOR, and all winmm MIDI failure paths — all pass; Ctrl-C-as-keystroke remains a documented manual check, since pty layers cannot emulate keyboard Ctrl-C).
+Three cycling buffers of 1024 frames each (64 ms). Opens via `waveOutOpen` with `CALLBACK_EVENT` so the main thread can wait on a single `HANDLE` for buffer completion — no callback function needed. After each `WHDR_DONE`, the loop reads the keys, fills the freed buffer with `render_chunk` and resubmits it via `waveOutWrite`. Its thread runs at `THREAD_PRIORITY_HIGHEST`. If no buffer finishes within 100 ms, it reads the keys, takes the MIDI events, and draws once if there were keys; it renders nothing. If a write fails, `submit()` restores the console, prints `stretto: the sound device is gone (waveOut error N)` and the resume line, and exits 1: a failed buffer keeps `WHDR_DONE`, so the loop would spin. A device that failed or is stuck is not closed on the way out, because its driver might hang. Links against `winmm.lib` only. Native validation: [`scripts/windows-smoke.md`](./scripts/windows-smoke.md) + `scripts/windows_smoke.py` (first systematic run 2026-07-11: waveOut playback, real-console ConPTY UI, keystrokes, resume line, NO_COLOR, and all winmm MIDI failure paths — all pass; Ctrl-C-as-keystroke remains a documented manual check, since pty layers cannot emulate keyboard Ctrl-C).
 
 Measured 2026-12-25 with `waveOutGetPosition`, on the development computer unless noted. What the sound card adds after that is not included.
 

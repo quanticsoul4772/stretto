@@ -4,11 +4,11 @@ A generative music synthesizer. Plays live on Linux (PulseAudio/PipeWire) or Win
 
 | Binary | Size | Budget (CI-gated) |
 |---|---|---|
-| Linux `synth` (stripped; links libpulse + libasound) | ~52 KB | 56 KB |
-| Linux `synth.packed` (UPX) | ~31 KB | 34 KB |
+| Linux `synth` (stripped; links libpulse + libasound) | ~53 KB | 56 KB |
+| Linux `synth.packed` (UPX) | ~32 KB | 34 KB |
 | Windows `stretto.exe` (stripped + UPX) | ~45 KB | 48 KB |
 
-Measured 2026-12-25 (CI): 53 840 B stripped, 32 936 B packed, 46 592 B Windows packed. The authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads.
+Measured 2026-12-25 (CI): 54 424 B stripped, 33 124 B packed, 46 592 B Windows packed. The authoritative per-commit numbers are the `binary-sizes` artifact each CI run uploads.
 
 ## Install
 

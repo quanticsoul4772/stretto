@@ -211,6 +211,7 @@ TEST(winmm_a_failed_wait_does_not_spin) {
     stuck = wait_fails = 0;
     ASSERT_EQ(exited, 0);
     ASSERT_EQ(sleeps, waits);
+    ASSERT_EQ(closes, 0);
 }
 
 TEST(winmm_q_closes_a_device_that_works) {
